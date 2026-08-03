@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Nexhunt" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/nexhunt_orange</item>
+        <item name="colorPrimaryVariant">@color/nexhunt_orange</item>
+        <item name="colorSecondary">@color/nexhunt_orange_bright</item>
+        <item name="android:colorAccent">@color/nexhunt_orange</item>
+        <item name="android:navigationBarColor">@color/nexhunt_black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@color/nexhunt_black</item>
+        <item name="android:windowBackground">@color/nexhunt_black</item>
+    </style>
+</resources>

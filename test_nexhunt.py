@@ -1061,6 +1061,111 @@ class TestJsonBridge(unittest.TestCase):
         self.assertEqual(events[0]["event"], "restore_complete")
         self.assertTrue(events[0]["connected"])
 
+    def test_scan_command_honors_channels_and_dwell(self):
+        # --channels/--dwell were parsed but ignored before; the bridge must pass
+        # them through so the app can drive a targeted sweep.
+        seen = {}
+
+        def fake_scan(channels, dwell, event_sink=None):
+            seen["channels"], seen["dwell"] = channels, dwell
+            return ({}, {})
+
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(nexhunt, "REPORT_DIR", directory), \
+             mock.patch.object(nexhunt.atexit, "register"), \
+             mock.patch.object(nexhunt, "scan", side_effect=fake_scan), \
+             mock.patch.object(nexhunt, "_device_info", return_value={
+                 "model": "Nexus 5", "firmware": "t"}), \
+             redirect_stdout(io.StringIO()):
+            rc = nexhunt.json_mode(["scan", "--channels", "1", "6", "--dwell", "5"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["channels"], [1, 6])
+        self.assertEqual(seen["dwell"], 5)
+
+    def test_targets_and_clients_register_wifi_restore(self):
+        # Both aliases put the radio in monitor mode via ensure_monitor, so both
+        # must register the atexit restore (they didn't before).
+        registered = []
+        with mock.patch.object(nexhunt.atexit, "register",
+                               side_effect=lambda fn: registered.append(fn)), \
+             mock.patch.object(nexhunt, "_json_scan", return_value=0):
+            nexhunt.json_mode(["targets"])
+            nexhunt.json_mode(["clients"])
+        self.assertEqual(registered.count(nexhunt._json_cleanup), 2)
+
+
+class TestJsonPassive(unittest.TestCase):
+    """The streaming `--json passive` path the Android app drives."""
+
+    def _run(self, argv, fake_passive):
+        output = io.StringIO()
+        calls = []
+        with mock.patch.object(nexhunt, "passive_capture",
+                               side_effect=fake_passive), \
+             mock.patch.object(nexhunt, "restore_wifi", return_value={
+                 "ok": True, "states": ["monitor_disabled"],
+                 "failure_reason": ""}), \
+             mock.patch.object(nexhunt.atexit, "register"), \
+             mock.patch.object(nexhunt.signal, "signal",
+                               side_effect=lambda *a: calls.append(a)), \
+             redirect_stdout(output):
+            rc = nexhunt.json_mode(argv)
+        events = [json.loads(line) for line in output.getvalue().splitlines()
+                  if line.strip()]
+        return rc, events, calls
+
+    def test_streams_started_ticks_handshakes_then_complete_and_restore(self):
+        def fake_passive(channel, poll=4, on_event=None):
+            on_event({"event": "passive_tick", "channel": channel,
+                      "elapsed": 0, "handshakes": 0, "aps_seen": 3})
+            on_event({"event": "handshake", "bssid": "aa:bb:cc:dd:ee:01",
+                      "ssid": "lab", "path": "/root/handshakes/lab.pcap"})
+            return {"aa:bb:cc:dd:ee:01": "/root/handshakes/lab.pcap"}
+
+        rc, events, _ = self._run(["passive", "--channel", "6"], fake_passive)
+        kinds = [e["event"] for e in events]
+        self.assertEqual(rc, 0)
+        self.assertEqual(kinds[0], "passive_started")
+        self.assertEqual(events[0]["channel"], 6)
+        self.assertIn("passive_tick", kinds)
+        self.assertIn("handshake", kinds)
+        # restore is streamed before exit; passive_complete precedes it; and it
+        # happens exactly once (passive is NOT in the atexit tuple -> no double).
+        self.assertEqual(kinds[-2], "passive_complete")
+        self.assertEqual(kinds[-1], "restore_complete")
+        self.assertEqual(kinds.count("restore_complete"), 1)
+        complete = next(e for e in events if e["event"] == "passive_complete")
+        self.assertEqual(complete["handshakes"], 1)
+
+    def test_installs_sigterm_stop_then_resets_it_in_finally(self):
+        # SIGTERM must map to a clean stop while parked, and be reset afterward so
+        # a later signal can't abort the Wi-Fi restore.
+        rc, _, calls = self._run(["passive", "--channel", "6"],
+                                 lambda channel, poll=4, on_event=None: {})
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0],
+                         (nexhunt.signal.SIGTERM, nexhunt._sigterm_stops_passive))
+        self.assertEqual(calls[-1],
+                         (nexhunt.signal.SIGTERM, nexhunt.signal.SIG_DFL))
+
+    def test_restore_runs_even_if_capture_raises(self):
+        # If the radio dies mid-capture, the finally must still restore Wi-Fi and
+        # reset the SIGTERM handler before json_mode reports the failure.
+        def boom(channel, poll=4, on_event=None):
+            raise nexhunt.NexhuntError("nexutil -m2", 1, "monitor died")
+
+        rc, events, calls = self._run(["passive", "--channel", "6"], boom)
+        kinds = [e["event"] for e in events]
+        self.assertEqual(rc, 1)
+        self.assertIn("restore_complete", kinds)     # restored despite the crash
+        self.assertIn("error", kinds)
+        self.assertEqual(calls[-1],
+                         (nexhunt.signal.SIGTERM, nexhunt.signal.SIG_DFL))
+
+    def test_sigterm_handler_raises_keyboard_interrupt(self):
+        with self.assertRaises(KeyboardInterrupt):
+            nexhunt._sigterm_stops_passive(15, None)
+
 
 class TestCompleteBssids(unittest.TestCase):
     def test_returns_only_bssids_with_full_4way(self):
@@ -1153,6 +1258,73 @@ class TestPassiveCapture(unittest.TestCase):
              mock.patch.object(nexhunt.time, "sleep", side_effect=stop_sleep):
             nexhunt.passive_capture(11, poll=0)
         self.assertEqual(seen["ch"], 11)   # parked, no hopping
+
+    def test_on_event_streams_a_tick_each_poll_and_a_handshake_per_network(self):
+        # The JSON bridge relies on these two event kinds: a heartbeat tick every
+        # poll (so the app's tally advances even on an idle channel) and exactly
+        # one handshake event the first time a network's 4-way completes.
+        events = []
+        n = {"sleeps": 0}
+
+        def fake_sleep(_s):
+            n["sleeps"] += 1
+            if n["sleeps"] >= 3:                              # stop after 2 polls
+                raise KeyboardInterrupt
+
+        def fake_tshark(pcap, flt, fields):
+            if "0x0008" in flt:                              # beacons
+                return ["94:6a:77:49:d5:65\t7468616e6f73\t6\t-40\t1\t1"]
+            if flt == "eapol":
+                return ["94:6a:77:49:d5:65\t1", "94:6a:77:49:d5:65\t2"]
+            return []
+
+        def fake_extract(conv, bssid, out):
+            with open(out, "w") as f:
+                f.write("hs")
+            return out
+
+        def fake_convert(raw, out):
+            with open(out, "wb") as f:
+                f.write(b"\x00" * 200)
+            return out
+
+        with mock.patch.object(nexhunt, "HANDSHAKE_DIR", self.hs), \
+             mock.patch.object(nexhunt, "ensure_monitor"), \
+             mock.patch.object(nexhunt.subprocess, "Popen", _FakePopen), \
+             mock.patch.object(nexhunt, "_pcap_ready", return_value=True), \
+             mock.patch.object(nexhunt, "convert", side_effect=fake_convert), \
+             mock.patch.object(nexhunt, "_tshark", side_effect=fake_tshark), \
+             mock.patch.object(nexhunt, "_extract_handshake", side_effect=fake_extract), \
+             mock.patch.object(nexhunt, "log_event"), \
+             mock.patch.object(nexhunt.time, "sleep", side_effect=fake_sleep):
+            nexhunt.passive_capture(6, poll=0, on_event=events.append)
+
+        ticks = [e for e in events if e["event"] == "passive_tick"]
+        shakes = [e for e in events if e["event"] == "handshake"]
+        self.assertEqual(len(ticks), 2)                      # one per poll, pre-stop
+        self.assertEqual(ticks[0]["channel"], 6)
+        self.assertEqual([h["bssid"] for h in shakes],       # emitted once, not per poll
+                         ["94:6a:77:49:d5:65"])
+        self.assertEqual(shakes[0]["ssid"], "thanos")
+        self.assertTrue(shakes[0]["path"].startswith(self.hs))
+
+
+class TestEnsureKaliPath(unittest.TestCase):
+    def test_prepends_missing_kali_dirs(self):
+        with mock.patch.dict(nexhunt.os.environ,
+                             {"PATH": "/sbin:/system/bin:/system/xbin"}):
+            nexhunt._ensure_kali_path()
+            parts = nexhunt.os.environ["PATH"].split(":")
+        self.assertIn("/usr/bin", parts)          # tshark/tcpdump live here
+        self.assertIn("/usr/sbin", parts)
+        self.assertLess(parts.index("/usr/bin"), parts.index("/system/bin"))
+        self.assertIn("/system/bin", parts)        # original entries preserved
+
+    def test_idempotent_when_already_present(self):
+        full = ":".join(nexhunt.KALI_PATH_DIRS + ["/system/bin"])
+        with mock.patch.dict(nexhunt.os.environ, {"PATH": full}):
+            nexhunt._ensure_kali_path()
+            self.assertEqual(nexhunt.os.environ["PATH"], full)
 
 
 class TestCliDispatch(unittest.TestCase):

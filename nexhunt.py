@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,10 @@ INJECT_SHIM = "/root/nexinj/libfakeioctl.so"
 PUBLIC_LOG_HEADER = "# nexhunt activity log - one line per action, newest at the bottom.\n"
 REPORT_DIR = "/sdcard/nexhunt/reports"
 REQUIRED_TOOLS = ["tcpdump", "editcap", "tshark", "aircrack-ng"]
+# Standard Kali tool dirs. A bare `chroot` (how the Android app launches us)
+# inherits Android's PATH, which omits these, so tool discovery must re-add them.
+KALI_PATH_DIRS = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin",
+                  "/usr/bin", "/sbin", "/bin"]
 # Per-tool "does it actually execute?" probe args (rc==127 means it does not).
 TOOL_PROBE = {
     "tcpdump": ["--version"],
@@ -849,6 +854,10 @@ def passive_capture(channel, poll=4, on_event=None):
         print("[*] parked on channel %d - passive capture, Ctrl-C to stop" % channel)
         while True:
             time.sleep(poll)
+            if on_event:                        # live heartbeat every poll (JSON bridge)
+                on_event({"event": "passive_tick", "channel": channel,
+                          "elapsed": int(time.time() - start),
+                          "handshakes": len(saved), "aps_seen": len(ssids)})
             if not _pcap_ready(raw):
                 continue
             try:
@@ -1163,7 +1172,20 @@ class Session:
         print("[+] KEY: %s" % key if key else "[!] not found")
 
 
+def _ensure_kali_path():
+    """Prepend the standard Kali bin dirs to PATH if missing. A bare `chroot`
+    (how the Android app launches the backend) inherits Android's PATH, which
+    omits /usr/bin etc., so shutil.which()/subprocess would not find tshark,
+    tcpdump, editcap or aircrack-ng even though they are installed. Idempotent."""
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    missing = [d for d in KALI_PATH_DIRS if d not in parts]
+    if missing:
+        os.environ["PATH"] = os.pathsep.join(
+            missing + [p for p in parts if p])
+
+
 def main():
+    _ensure_kali_path()       # find Kali tools even under a bare chroot
     _apply_phone_timezone()   # log timestamps in the phone's local time
     problems = preflight()
     if problems:
@@ -1233,8 +1255,9 @@ def _json_preflight():
     checks.append(_json_check("nexutil", nex_ok, NEXUTIL))
     checks.append(_json_check("python", bool(sys.executable)))
     for tool in REQUIRED_TOOLS:
-        present = shutil.which(tool) is not None
-        checks.append(_json_check(tool, present, "install in the Kali chroot"))
+        tool_path = shutil.which(tool)
+        checks.append(_json_check(tool, tool_path is not None,
+                                  tool_path or "install in the Kali chroot"))
     capture_ok = _dir_writable(HANDSHAKE_DIR)
     reports_ok = _dir_writable(REPORT_DIR)
     checks.append(_json_check("capture_storage", capture_ok, HANDSHAKE_DIR))
@@ -1384,6 +1407,29 @@ def _json_cleanup():
                     "message": str(error)})
 
 
+def _sigterm_stops_passive(_signum, _frame):
+    """SIGTERM -> KeyboardInterrupt so the Android app can stop a streaming passive
+    session cleanly (the KeyboardInterrupt unwinds passive_capture and its restore
+    runs). The app sends SIGTERM via `pkill -TERM -f 'nexhunt --json passive'`."""
+    raise KeyboardInterrupt
+
+
+def _json_passive(channel, poll=4):
+    """Streaming passive capture for the JSON bridge: park on `channel`, emit a
+    handshake event per network and a periodic tick, and restore Wi-Fi exactly
+    once on stop (in finally, so restore_complete is streamed before we exit)."""
+    _json_emit({"event": "passive_started", "channel": channel,
+                "poll_seconds": poll})
+    saved = {}
+    try:
+        saved = passive_capture(channel, poll=poll, on_event=_json_emit)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)   # a 2nd signal must not abort restore
+        _json_emit({"event": "passive_complete", "handshakes": len(saved)})
+        _json_cleanup()
+    return 0
+
+
 def _json_parser():
     parser = argparse.ArgumentParser(prog="nexhunt --json")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1408,6 +1454,9 @@ def _json_parser():
     deauth_parser.add_argument("--channel", required=True, type=int)
     deauth_parser.add_argument("--client", default=BROADCAST)
     deauth_parser.add_argument("--count", type=int, default=128)
+    passive_parser = sub.add_parser("passive")
+    passive_parser.add_argument("--channel", required=True, type=int)
+    passive_parser.add_argument("--poll", type=int, default=4)
     sub.add_parser("captures")
     crack_parser = sub.add_parser("crack")
     crack_parser.add_argument("--pcap", required=True)
@@ -1421,15 +1470,21 @@ def _json_parser():
 
 def json_mode(argv):
     """Dispatch the stable, line-oriented bridge used by the APK."""
+    _ensure_kali_path()       # the app launches us via a bare chroot -> fix PATH
     args = _json_parser().parse_args(argv)
-    if args.command in ("scan", "capture", "deauth"):
-        atexit.register(_json_cleanup)
+    if args.command in ("scan", "targets", "clients", "capture", "deauth"):
+        atexit.register(_json_cleanup)          # these mutate the radio -> restore on exit
     try:
         if args.command == "preflight":
             return _json_preflight()
         if args.command == "selftest":
             return _json_selftest()
-        if args.command in ("scan", "targets", "clients"):
+        if args.command == "passive":
+            signal.signal(signal.SIGTERM, _sigterm_stops_passive)
+            return _json_passive(args.channel, args.poll)
+        if args.command == "scan":
+            return _json_scan(args.channels, args.dwell)   # honor --channels/--dwell
+        if args.command in ("targets", "clients"):
             return _json_scan(list(range(1, 12)), 3)
         if args.command == "capture":
             ap = {"bssid": args.bssid, "ssid": args.ssid,

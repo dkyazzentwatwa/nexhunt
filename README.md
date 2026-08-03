@@ -4,7 +4,7 @@
 
 nexhunt turns the phone's *internal* Wi-Fi card into a monitor-mode + packet-injection rig, so you can scan networks, capture WPA handshakes, send deauth frames, and crack captures — all from a simple numbered menu, no dongle required.
 
-It exists because the standard tools (`airodump-ng`, `aireplay-ng`, `mdk3`) **don't work** on these chips: they rely on a driver feature Nexmon doesn't implement, and fail with `ioctl(SIOCSIWMODE) failed`. nexhunt talks to the card directly with raw sockets instead. See [How it works](docs/how-it-works.md).
+It exists because the standard tools (`airodump-ng`, `aireplay-ng`, `mdk3`) **don't work out of the box** on these chips: run from a plain shell they fail with `ioctl(SIOCSIWMODE) failed`. nexhunt captures with `tcpdump` + `nexutil` (no `osdep`), and — the part that took real digging — deauthenticates through the **Nexmon injection shim** (`aireplay-ng` under `LD_PRELOAD=libfakeioctl.so`, the same path the Hijacker app uses), because raw-socket injection is silently swallowed by this firmware. See [How it works](docs/how-it-works.md) and [Deauth / injection](docs/deauth-injection.md).
 
 > ⚠️ **Authorized use only.** Deauthenticating clients and capturing handshakes on networks you don't own or aren't explicitly authorized to test is illegal in most places. This is a tool for testing **your own** network and for learning. You are responsible for how you use it. See [SECURITY.md](SECURITY.md).
 
@@ -42,20 +42,26 @@ python3 /usr/local/bin/nexhunt
 You'll get a menu:
 
 ```
-================================================
- nexhunt - Nexmon Wi-Fi toolkit (wlan0/BCM4339)
- For networks you OWN or are authorized to test.
-================================================
-
 -- main --
-  1) Scan for networks
-  2) Targets
-  3) Crack a handshake
+  1) Scan networks           - see who's out there + their channels
+  2) Passive capture   [best] - park on a channel, grab handshakes
+  3) Active capture           - deauth a target to force a handshake
+  4) Crack a capture
   0) Back
-> 1
+> 2
 ```
 
-Pick **Scan**, then **Targets**, then pick your own network by number and try Capture handshake / Deauth / Show clients. You never type a MAC address — everything is a numbered choice. Walkthroughs: **[User guide →](docs/user-guide.md)**.
+**Passive capture is the recommended mode** and the default workflow: pick a 2.4 GHz channel to *park* on, and nexhunt silently records the WPA handshake of **every** network on that channel as devices join or rejoin — no deauth, no transmitting, works on any Nexmon phone (even ones that can't inject). Or drive it straight from the command line:
+
+```bash
+nexhunt passive 6      # park on channel 6, Ctrl-C to stop
+nexhunt scan           # list networks + channels
+nexhunt crack cap.pcap /usr/share/wordlists/rockyou.txt
+```
+
+**Multi-phone rig:** got several phones? Run `nexhunt passive 1`, `nexhunt passive 6`, `nexhunt passive 11` — one per phone — to cover the whole 2.4 GHz band in parallel. Full walkthroughs: **[User guide →](docs/user-guide.md)**.
+
+(Prefer to *force* a handshake instead of waiting? **Active capture** deauths a target — but that needs working injection, which is reliable on some Nexmon builds and flaky on others. See [Deauth / injection](docs/deauth-injection.md).)
 
 ---
 
@@ -64,17 +70,17 @@ Pick **Scan**, then **Targets**, then pick your own network by number and try Ca
 | Feature | What happens |
 |---|---|
 | **Scan** | Hops channels 1–11, lists nearby access points and their clients (SSID, channel, signal, encryption). |
-| **Handshake capture** | Targets one AP, deauths a client to force a reconnect, captures the WPA 4-way handshake, and verifies it's complete. |
-| **Deauth** | Sends deauth frames to a chosen client (or all clients of one AP). |
+| **Passive capture** ★ | Parks on one channel and records the WPA 4-way handshake of *every* network on it as devices join/rejoin — transmits nothing, works on any Nexmon phone. Runs until you stop it; saves each network to its own capture. |
+| **Active capture** | Targets one AP, deauths a client to *force* a reconnect, captures the handshake. Needs working injection (build-dependent). |
 | **Crack** | Runs a captured handshake against a wordlist with `aircrack-ng`. |
 
-Captures are saved to `/root/handshakes/`. Everything runs from the phone's internal chip.
+Captures are saved to `/root/handshakes/`, one clean per-network `.pcap` each. Everything runs from the phone's internal chip.
 
 ---
 
 ## Why nexhunt instead of Hijacker / airodump?
 
-On a Nexmon internal chip, `airodump-ng`, `aireplay-ng`, and `mdk3` all fail the same way — they share aircrack-ng's `osdep` layer, which sets monitor mode through a driver call (`SIOCSIWMODE`) that the Nexmon `bcmdhd` driver doesn't support. nexhunt sidesteps that entirely by using raw `AF_PACKET` sockets for both capture and injection, plus `nexutil` for the radio. The full story, with the exact errors and the fix, is in **[How it works](docs/how-it-works.md)** — it's worth reading if you want to understand your device.
+On a Nexmon internal chip, `airodump-ng`, `aireplay-ng`, and `mdk3` fail from a plain shell — they share aircrack-ng's `osdep` layer, which sets monitor mode through a driver call (`SIOCSIWMODE`) that the Nexmon `bcmdhd` driver doesn't support. nexhunt captures by going *around* `osdep` (raw-socket `tcpdump` + `nexutil`), and for **deauth** it drives `aireplay-ng` through the Nexmon shim that makes injection actually work — so you get one integrated, scriptable **scan → deauth → handshake → crack** flow in a tiny readable Python file, instead of juggling a GUI. (nexhunt and Hijacker use the *same* injection path under the hood; nexhunt just wraps the whole workflow.) The full story is in **[How it works](docs/how-it-works.md)** and **[Deauth / injection](docs/deauth-injection.md)**.
 
 ---
 
@@ -87,6 +93,7 @@ On a Nexmon internal chip, `airodump-ng`, `aireplay-ng`, and `mdk3` all fail the
 | [Installing nexhunt](docs/installing-nexhunt.md) | Getting nexhunt onto a NetHunter phone |
 | [User guide](docs/user-guide.md) | Using every feature, with walkthroughs |
 | [Where are the logs?](docs/where-logs-are.md) | Finding `nexhunt.log` in the Files app |
+| [Deauth / injection](docs/deauth-injection.md) | Why deauth needs the Nexmon shim + how to stage it |
 | [Nexmon reference](docs/nexmon-reference.md) | `nexutil` cheatsheet, channels, monitor-mode rules |
 | [Troubleshooting](docs/troubleshooting.md) | Every error we hit and its fix |
 | [FAQ](docs/faq.md) | Common questions |

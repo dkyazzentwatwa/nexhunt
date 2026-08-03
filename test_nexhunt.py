@@ -5,12 +5,14 @@ No device, no third-party deps.
 """
 
 import json
+import io
 import os
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 import nexhunt
@@ -35,26 +37,56 @@ class TestChanspec(unittest.TestCase):
             nexhunt.chanspec(15)
 
 
-class TestDeauthFrame(unittest.TestCase):
-    def test_broadcast_deauth_bytes_exact(self):
-        frame = nexhunt.build_deauth("94:6a:77:49:d5:65")
-        expected = bytes.fromhex(
-            "0000080000000000"      # radiotap: ver0 pad0 len8 present0
-            "c000"                  # frame control: deauth
-            "0000"                  # duration
-            "ffffffffffff"          # addr1 receiver = broadcast
-            "946a7749d565"          # addr2 source = AP
-            "946a7749d565"          # addr3 bssid = AP
-            "0000"                  # seq
-            "0700"                  # reason 7
-        )
-        self.assertEqual(frame, expected)
-        self.assertEqual(len(frame), 34)
+class TestDeauthInject(unittest.TestCase):
+    def test_cmd_broadcast(self):
+        cmd = nexhunt._deauth_cmd("94:6a:77:49:d5:65", bursts=4)
+        self.assertEqual(cmd[0], nexhunt.INJECT_AIREPLAY)
+        self.assertIn("--deauth", cmd)
+        self.assertEqual(cmd[cmd.index("--deauth") + 1], "4")
+        self.assertEqual(cmd[cmd.index("-a") + 1], "94:6a:77:49:d5:65")
+        self.assertNotIn("-c", cmd)                 # broadcast -> no -c
+        self.assertEqual(cmd[-1], "wlan0")
 
-    def test_targeted_client_receiver(self):
-        frame = nexhunt.build_deauth("94:6a:77:49:d5:65", "aa:bb:cc:dd:ee:ff")
-        # addr1 (receiver) = radiotap(8) + fc(2) + dur(2) = bytes 12-18
-        self.assertEqual(frame[12:18], bytes.fromhex("aabbccddeeff"))
+    def test_cmd_targeted_client(self):
+        cmd = nexhunt._deauth_cmd("94:6a:77:49:d5:65", "aa:bb:cc:dd:ee:ff", bursts=2)
+        self.assertEqual(cmd[cmd.index("-c") + 1], "aa:bb:cc:dd:ee:ff")
+
+    def test_inject_env_has_shim_and_loader_path(self):
+        env = nexhunt._inject_env()
+        self.assertEqual(env["LD_PRELOAD"], nexhunt.INJECT_SHIM)
+        self.assertIn(nexhunt.INJECT_DIR, env["LD_LIBRARY_PATH"])
+        self.assertIn("/system/lib", env["LD_LIBRARY_PATH"])
+        self.assertEqual(env["ANDROID_ROOT"], "/system")
+        self.assertTrue(env["PATH"].startswith(nexhunt.INJECT_DIR))
+
+    def test_deauth_missing_toolchain_raises(self):
+        with mock.patch.object(nexhunt.os.path, "exists", return_value=False):
+            with self.assertRaises(nexhunt.NexhuntError) as cm:
+                nexhunt.deauth("94:6a:77:49:d5:65")
+        self.assertEqual(cm.exception.rc, 127)
+
+    def test_deauth_runs_aireplay_with_shim_env(self):
+        seen = {}
+
+        def fake_run(cmd, env=None, **kw):
+            seen["cmd"] = cmd
+            seen["env"] = env
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(nexhunt.os.path, "exists", return_value=True), \
+             mock.patch.object(nexhunt.subprocess, "run", side_effect=fake_run):
+            bursts = nexhunt.deauth("94:6a:77:49:d5:65", count=64)
+        self.assertEqual(bursts, 4)                        # 64 // 16
+        self.assertEqual(seen["cmd"][0], nexhunt.INJECT_AIREPLAY)
+        self.assertEqual(seen["env"]["LD_PRELOAD"], nexhunt.INJECT_SHIM)
+
+    def test_deauth_timeout_is_swallowed(self):
+        def fake_run(cmd, env=None, timeout=None, **kw):
+            raise nexhunt.subprocess.TimeoutExpired(cmd, timeout)
+
+        with mock.patch.object(nexhunt.os.path, "exists", return_value=True), \
+             mock.patch.object(nexhunt.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(nexhunt.deauth("94:6a:77:49:d5:65", count=16), 1)
 
 
 class TestParsers(unittest.TestCase):
@@ -421,6 +453,31 @@ class TestPcapReady(unittest.TestCase):
         self.assertFalse(nexhunt._pcap_ready(os.path.join(self.tmp, "none")))
 
 
+class TestConvert(unittest.TestCase):
+    def setUp(self):
+        nexhunt._ENCAP["tag"] = "ieee-802-11-radiotap"
+
+    def tearDown(self):
+        nexhunt._ENCAP["tag"] = None
+
+    def test_forces_classic_pcap_for_aircrack(self):
+        # editcap defaults to pcapng, which aircrack-ng can't read; convert must
+        # pass -F pcap so the saved handshake is crackable.
+        seen = {}
+
+        def fake_run(cmd, timeout=30):
+            seen["cmd"] = cmd
+            return (0, "")
+
+        with mock.patch.object(nexhunt, "run", side_effect=fake_run):
+            nexhunt.convert("raw.pcap", "out.pcap")
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[0], "editcap")
+        self.assertEqual(cmd[cmd.index("-F") + 1], "pcap")
+        self.assertEqual(cmd[cmd.index("-T") + 1], "ieee-802-11-radiotap")
+        self.assertEqual(cmd[-2:], ["raw.pcap", "out.pcap"])
+
+
 class _FakeProc:
     """Stand-in for subprocess.Popen. `wait_timeouts` is how many initial
     wait() calls raise TimeoutExpired before succeeding."""
@@ -470,6 +527,14 @@ class TestStopProc(unittest.TestCase):
 # --------------------------------------------------------------------------
 
 class TestMonitorChannelOrder(unittest.TestCase):
+    def setUp(self):
+        # These tests exercise the steady-state channel/monitor ordering, i.e.
+        # after the one-time per-session disassociate has already happened.
+        nexhunt._DISASSOCIATED["done"] = True
+
+    def tearDown(self):
+        nexhunt._DISASSOCIATED["done"] = False
+
     def _recorder(self, monitor_reads):
         """Return (fake_nex, calls). `monitor_reads` supplies the value each
         successive '-m' state read reports ('2'/'0'); default is '2'."""
@@ -530,6 +595,45 @@ class TestMonitorChannelOrder(unittest.TestCase):
         with mock.patch.object(nexhunt, "_nex", side_effect=fake):
             with self.assertRaises(nexhunt.NexhuntError):
                 nexhunt.monitor_on()
+
+    def test_disassociate_once_then_channel_lock_freed(self):
+        # First ensure_monitor drops the association (stop supplicant + bounce the
+        # interface) BEFORE any channel set; the second call must not re-do it.
+        nexhunt._DISASSOCIATED["done"] = False
+        run_cmds = []
+
+        def fake_run(cmd, timeout=30):
+            run_cmds.append(cmd)
+            return (0, "")
+
+        def fake_nex(*a):
+            return (0, "monitor: 2") if a == ("-m",) else (0, "")
+
+        with mock.patch.object(nexhunt, "run", side_effect=fake_run), \
+             mock.patch.object(nexhunt, "_nex", side_effect=fake_nex), \
+             mock.patch.object(nexhunt.time, "sleep"):
+            nexhunt.ensure_monitor(6)
+            after_first = list(run_cmds)
+            done_after_first = nexhunt._DISASSOCIATED["done"]
+            nexhunt.ensure_monitor(11)
+            after_second = list(run_cmds)
+
+        joined = [" ".join(c) for c in after_first]
+        self.assertTrue(any("ctl.stop" in j for j in joined))          # supplicant stopped
+        self.assertTrue(any(j.endswith("wlan0 up") for j in joined))   # interface ensured up
+        self.assertFalse(any(j.endswith("wlan0 down") for j in joined))  # NOT hard-downed
+        self.assertTrue(done_after_first)
+        # second hop added no further disassociate commands
+        self.assertEqual(after_second, after_first)
+
+    def test_restore_wifi_resets_disassociate_flag(self):
+        nexhunt._DISASSOCIATED["done"] = True
+        with mock.patch.object(nexhunt, "run", return_value=(0, "")), \
+             mock.patch.object(nexhunt, "_nex", return_value=(0, "")), \
+             mock.patch.object(nexhunt, "log_event"), \
+             mock.patch.object(nexhunt.time, "sleep"):
+            nexhunt.restore_wifi(verbose=False, quick_wait=0)
+        self.assertFalse(nexhunt._DISASSOCIATED["done"])
 
     def test_monitor_on_ok_when_readback_2(self):
         def fake(*args):
@@ -836,10 +940,12 @@ class TestScanIntegration(unittest.TestCase):
         nexhunt._ENCAP["tag"] = None
         nexhunt._DEVICE_INFO["model"] = None
         nexhunt._DEVICE_INFO["firmware"] = None
+        nexhunt._DISASSOCIATED["done"] = False
 
     def tearDown(self):
         nexhunt._DEVICE_INFO["model"] = None
         nexhunt._DEVICE_INFO["firmware"] = None
+        nexhunt._DISASSOCIATED["done"] = False
 
     def test_scan_end_to_end(self):
         d = tempfile.mkdtemp()
@@ -860,10 +966,12 @@ class TestHandshakeIntegration(unittest.TestCase):
         nexhunt._ENCAP["tag"] = None
         nexhunt._DEVICE_INFO["model"] = None
         nexhunt._DEVICE_INFO["firmware"] = None
+        nexhunt._DISASSOCIATED["done"] = False
 
     def tearDown(self):
         nexhunt._DEVICE_INFO["model"] = None
         nexhunt._DEVICE_INFO["firmware"] = None
+        nexhunt._DISASSOCIATED["done"] = False
 
     def test_handshake_end_to_end(self):
         hs_dir = tempfile.mkdtemp()
@@ -889,6 +997,205 @@ class TestHandshakeIntegration(unittest.TestCase):
         finally:
             shutil.rmtree(hs_dir, ignore_errors=True)
             shutil.rmtree(scratch, ignore_errors=True)
+
+
+class TestJsonBridge(unittest.TestCase):
+    def _events(self, fn, *args):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = fn(*args)
+        events = [json.loads(line) for line in output.getvalue().splitlines()
+                  if line.strip()]
+        return result, events
+
+    def test_parser_exposes_expected_commands(self):
+        parser = nexhunt._json_parser()
+        args = parser.parse_args(["capture", "--bssid", "aa:bb:cc:dd:ee:ff",
+                                  "--channel", "6"])
+        self.assertEqual(args.command, "capture")
+        self.assertEqual(args.channel, 6)
+
+    def test_scan_emits_progress_and_result(self):
+        aps = {"aa:bb:cc:dd:ee:ff": {
+            "ssid": "lab", "bssid": "aa:bb:cc:dd:ee:ff",
+            "channel": 6, "signal": -40, "enc": "WPA2"}}
+        clients = {"aa:bb:cc:dd:ee:ff": {"11:22:33:44:55:66"}}
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(nexhunt, "REPORT_DIR", directory), \
+             mock.patch.object(nexhunt, "scan", return_value=(aps, clients)), \
+             mock.patch.object(nexhunt, "_device_info", return_value={
+                 "model": "Nexus 5", "firmware": "test"}):
+            result, events = self._events(nexhunt._json_scan, [6], 1)
+            snapshot_exists = os.path.exists(os.path.join(directory, "latest-scan.json"))
+        self.assertEqual(result, 0)
+        self.assertEqual(events[-1]["event"], "scan_result")
+        self.assertEqual(events[-1]["aps"][0]["ssid"], "lab")
+        self.assertTrue(snapshot_exists)
+
+    def test_report_requires_scan(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(nexhunt, "REPORT_DIR", directory):
+            result, events = self._events(nexhunt._json_report, "markdown")
+        self.assertEqual(result, 1)
+        self.assertEqual(events[0]["code"], "no_scan")
+
+    def test_report_writes_markdown(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(nexhunt, "REPORT_DIR", directory):
+            with open(os.path.join(directory, "latest-scan.json"), "w") as handle:
+                json.dump({"generated_at": 0,
+                           "device": {"model": "Nexus 5", "firmware": "x"},
+                           "aps": [], "clients": {}}, handle)
+            result, events = self._events(nexhunt._json_report, "markdown")
+            path = os.path.join(directory, "nexhunt-report.md")
+            self.assertEqual(result, 0)
+            self.assertTrue(os.path.exists(path))
+            self.assertEqual(events[-1]["event"], "report_complete")
+
+    def test_json_cleanup_emits_only_structured_restore_event(self):
+        with mock.patch.object(nexhunt, "restore_wifi", return_value={
+                "ok": True, "states": ["monitor_disabled"],
+                "failure_reason": ""}):
+            result, events = self._events(nexhunt._json_cleanup)
+        self.assertIsNone(result)
+        self.assertEqual(events[0]["event"], "restore_complete")
+        self.assertTrue(events[0]["connected"])
+
+
+class TestCompleteBssids(unittest.TestCase):
+    def test_returns_only_bssids_with_full_4way(self):
+        lines = [
+            "94:6a:77:49:d5:65\t1", "94:6a:77:49:d5:65\t2",   # complete (1+2)
+            "aa:bb:cc:dd:ee:01\t2", "aa:bb:cc:dd:ee:01\t3",   # complete (2+3)
+            "de:ad:be:ef:00:01\t1",                            # incomplete (1 only)
+        ]
+        self.assertEqual(
+            nexhunt.complete_bssids(lines),
+            ["94:6a:77:49:d5:65", "aa:bb:cc:dd:ee:01"])
+
+    def test_empty(self):
+        self.assertEqual(nexhunt.complete_bssids([]), [])
+
+
+class TestPassiveCapture(unittest.TestCase):
+    def setUp(self):
+        nexhunt._ENCAP["tag"] = "ieee-802-11-radiotap"
+        nexhunt._DEVICE_INFO["model"] = "Nexus 5"
+        nexhunt._DEVICE_INFO["firmware"] = "fw1"
+        self.hs = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.hs, ignore_errors=True)
+        nexhunt._ENCAP["tag"] = None
+        nexhunt._DEVICE_INFO["model"] = None
+        nexhunt._DEVICE_INFO["firmware"] = None
+
+    def test_saves_each_networks_handshake_then_stops_on_ctrl_c(self):
+        # sleep raises KeyboardInterrupt on the 3rd poll to end the loop
+        n = {"sleeps": 0}
+
+        def fake_sleep(_s):
+            n["sleeps"] += 1
+            if n["sleeps"] >= 3:
+                raise KeyboardInterrupt
+
+        def fake_tshark(pcap, flt, fields):
+            if "0x0008" in flt:                              # beacons
+                return ["94:6a:77:49:d5:65\t7468616e6f73\t6\t-40\t1\t1",
+                        "aa:bb:cc:dd:ee:01\t6379706865\t6\t-50\t1\t1"]
+            if flt == "eapol":
+                return ["94:6a:77:49:d5:65\t1", "94:6a:77:49:d5:65\t2",
+                        "aa:bb:cc:dd:ee:01\t2", "aa:bb:cc:dd:ee:01\t3"]
+            return []
+
+        extracted = []
+
+        def fake_extract(conv, bssid, out):
+            with open(out, "w") as f:
+                f.write("hs")
+            extracted.append(bssid)
+            return out
+
+        def fake_convert(raw, out):
+            with open(out, "wb") as f:
+                f.write(b"\x00" * 200)
+            return out
+
+        with mock.patch.object(nexhunt, "HANDSHAKE_DIR", self.hs), \
+             mock.patch.object(nexhunt, "ensure_monitor"), \
+             mock.patch.object(nexhunt.subprocess, "Popen", _FakePopen), \
+             mock.patch.object(nexhunt, "_pcap_ready", return_value=True), \
+             mock.patch.object(nexhunt, "convert", side_effect=fake_convert), \
+             mock.patch.object(nexhunt, "_tshark", side_effect=fake_tshark), \
+             mock.patch.object(nexhunt, "_extract_handshake", side_effect=fake_extract), \
+             mock.patch.object(nexhunt, "log_event"), \
+             mock.patch.object(nexhunt.time, "sleep", side_effect=fake_sleep):
+            saved = nexhunt.passive_capture(6, poll=0)
+
+        self.assertEqual(set(saved), {"94:6a:77:49:d5:65", "aa:bb:cc:dd:ee:01"})
+        self.assertEqual(sorted(extracted), sorted(saved))   # each saved exactly once
+        for path in saved.values():
+            self.assertTrue(os.path.exists(path) and path.startswith(self.hs))
+
+    def test_parks_on_the_requested_channel(self):
+        seen = {}
+
+        def fake_ensure(ch):
+            seen["ch"] = ch
+
+        def stop_sleep(_s):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(nexhunt, "HANDSHAKE_DIR", self.hs), \
+             mock.patch.object(nexhunt, "ensure_monitor", side_effect=fake_ensure), \
+             mock.patch.object(nexhunt.subprocess, "Popen", _FakePopen), \
+             mock.patch.object(nexhunt, "log_event"), \
+             mock.patch.object(nexhunt.time, "sleep", side_effect=stop_sleep):
+            nexhunt.passive_capture(11, poll=0)
+        self.assertEqual(seen["ch"], 11)   # parked, no hopping
+
+
+class TestCliDispatch(unittest.TestCase):
+    def test_cli_channel_valid_and_invalid(self):
+        self.assertEqual(nexhunt._cli_channel(["6"]), 6)
+        self.assertIsNone(nexhunt._cli_channel(["157"]))   # 5GHz rejected
+        self.assertIsNone(nexhunt._cli_channel(["nope"]))
+
+    def test_cli_passive_parks_channel(self):
+        with mock.patch.object(nexhunt, "_apply_phone_timezone"), \
+             mock.patch.object(nexhunt.atexit, "register"), \
+             mock.patch.object(nexhunt, "passive_capture") as m:
+            rc = nexhunt.cli_passive(["6"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with(6)
+
+    def test_cli_passive_bad_channel_returns_2(self):
+        with mock.patch.object(nexhunt, "_apply_phone_timezone"), \
+             mock.patch.object(nexhunt, "passive_capture") as m:
+            self.assertEqual(nexhunt.cli_passive(["157"]), 2)
+        m.assert_not_called()
+
+    def test_cli_active_requires_bssid(self):
+        with mock.patch.object(nexhunt, "_apply_phone_timezone"), \
+             mock.patch.object(nexhunt, "capture_handshake") as m:
+            self.assertEqual(nexhunt.cli_active(["6"]), 2)   # missing bssid
+        m.assert_not_called()
+
+    def test_cli_active_builds_ap_and_captures(self):
+        with mock.patch.object(nexhunt, "_apply_phone_timezone"), \
+             mock.patch.object(nexhunt.atexit, "register"), \
+             mock.patch.object(nexhunt, "capture_handshake",
+                               return_value="/root/handshakes/x.pcap") as m:
+            rc = nexhunt.cli_active(["6", "94:6a:77:49:d5:65"])
+        self.assertEqual(rc, 0)
+        ap = m.call_args.args[0]
+        self.assertEqual(ap["bssid"], "94:6a:77:49:d5:65")
+        self.assertEqual(ap["channel"], 6)
+
+    def test_cli_crack_usage_when_no_args(self):
+        with mock.patch.object(nexhunt, "crack") as m:
+            self.assertEqual(nexhunt.cli_crack([]), 2)
+        m.assert_not_called()
 
 
 if __name__ == "__main__":

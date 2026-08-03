@@ -45,9 +45,36 @@ The results are held in memory for the rest of your session. Scanning again refr
 
 > While scanning, your normal Wi-Fi is disconnected (that's how monitor mode works). It comes back when you quit — see [Wi-Fi restore](#quitting-and-wi-fi).
 
-## 2. Targets
+## 2. Passive capture (recommended)
 
-Choose **2** to see the access points, strongest signal first:
+This is the main way to use nexhunt. You pick a channel to **park** on, and nexhunt sits silently in monitor mode recording the WPA handshake of **every** network on that channel — captured whenever a device joins or rejoins (a phone waking up, someone walking in, a router reboot). It **transmits nothing**, so it's stealthy and works on any Nexmon phone, including ones whose injection is flaky.
+
+From the menu choose **2**, then enter a channel (the scan tells you which channels are busy). Or launch it straight from the shell:
+
+```bash
+nexhunt passive 6
+```
+
+You'll see a live tally, and each handshake as it lands:
+
+```
+[*] parked on channel 6 - passive capture, Ctrl-C to stop
+    ch6 | 25s | 0 handshakes | 7 APs seen
+[+] handshake: MyNetwork (94:6a:77:49:d5:65) -> /root/handshakes/MyNetwork_946a7749d565_1785716599.pcap
+    ch6 | 33s | 1 handshakes | 7 APs seen
+```
+
+Press **Ctrl-C** when you're done — it stops and restores Wi-Fi. Each network's handshake is saved as its own clean `.pcap` in `/root/handshakes/`, ready to [crack](#3-crack-a-handshake).
+
+**Be patient** — a handshake only crosses the air when a device connects, so a busy network yields one in seconds and an idle one can take a while. (If you don't want to wait, [Active capture](#3-active-capture-force-a-handshake) forces it with a deauth — but that needs working injection.)
+
+**Multi-phone rig:** if you have several phones, park each on a different channel — `nexhunt passive 1`, `nexhunt passive 6`, `nexhunt passive 11` — to cover the whole 2.4 GHz band at once.
+
+## 3. Active capture (force a handshake)
+
+Choose **3** to *force* a handshake instead of waiting for one: nexhunt shows the access points, you pick one, and it **deauths** a client to make it reconnect — capturing the handshake right away. This only works if your phone's Nexmon build injects reliably (see [Deauth / injection](deauth-injection.md)); if deauth does nothing, use **passive capture** instead.
+
+You get the access points, strongest signal first:
 
 ```
   #  SSID                  CH  PWR  ENC

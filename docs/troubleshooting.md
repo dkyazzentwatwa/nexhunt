@@ -79,6 +79,13 @@ A handshake only crosses the air when a device **connects or reconnects** to the
 - Target a **specific client** (not broadcast) — it's more reliable.
 - Just retry — deauth/reconnect timing is inherently a bit random.
 - Make sure you're capturing on the **AP's real channel** (nexhunt handles this automatically from the scan; if you script it manually, the channel must match).
+- **You don't actually need deauth.** A handshake is captured whenever a device connects on its own. Just start the capture and toggle Wi-Fi off/on on a device you own that uses the network — you'll get a clean 4-way with no deauth at all.
+
+### Deauth runs but no client ever disconnects (injection not supported on your build)
+
+Some NetHunter/Nexmon builds do **monitor/capture but not frame injection**. Symptom: deauth "sends" (no error), but no device is ever kicked and no handshake appears. We confirmed this on a Nexus 5 running the **2020.2** build: `tx_packets` increments but frames don't radiate, and sustained injection even flaps the interface — while the **same nexhunt code injects fine on a different build** (200/200 frames on-air). So this is a **firmware/build limitation, not a nexhunt bug**, and no amount of retrying, header tweaking, or pacing fixes it from user space.
+
+What still works on such a build: **scan, passive handshake capture (wait for a natural reconnect), and cracking.** If you need working deauth, reflash the phone to a build whose Nexmon firmware supports injection (match a phone where 200/200 is confirmed). To check quickly whether *your* phone injects, run a capture on your AP's channel while deauthing a client you own and watch whether that device actually drops.
 
 ## Cracking
 

@@ -24,22 +24,23 @@ They share a compatibility layer inside aircrack-ng called **`osdep`** (OS-depen
 
 Crucially, the *chip* is perfectly capable — it's already in monitor mode via `nexutil`. It's `osdep`'s insistence on doing the switch *its* way that fails.
 
-## The fix: skip osdep, use raw sockets
+## Capture: skip osdep, use raw sockets
 
-nexhunt never goes through `osdep`. It talks to the interface at the lowest level Linux offers: a **raw packet socket** (`AF_PACKET` / `SOCK_RAW`). Raw sockets don't try to configure monitor mode — they just read and write bytes on an interface that's *already* in monitor mode (courtesy of `nexutil -m2`). No `SIOCSIWMODE`, no failure.
+For **capture**, nexhunt never goes through `osdep`. It reads at the lowest level Linux offers — `tcpdump` on an interface that's *already* in monitor mode (courtesy of `nexutil -m2`). No `SIOCSIWMODE`, no failure. This is how scanning and handshake capture work, and it's rock-solid.
 
-This works for both directions:
+## Injection: the twist (and the real fix)
 
-- **Capture:** with monitor mode on, `tcpdump` (also a raw-socket reader) captures real 802.11 frames. nexhunt uses this for scanning and handshake capture.
-- **Injection:** nexhunt builds an 802.11 frame in memory and `send()`s it on a raw socket. We verified this concretely — **200 out of 200 injected deauth frames were captured back on the air.** Injection genuinely transmits.
+Injection is where the obvious approach **fails silently**. You'd think you could build an 802.11 deauth frame and `send()` it on a raw `AF_PACKET` socket — and at first it looks like it works: the kernel's `tx_packets` counter goes up. But the frames **never actually hit the air**. We verified this the hard way on two phones: no client is ever kicked, no handshake ever appears. Every variation (radiotap or not, unicast or broadcast, paced or bursted) does nothing.
 
-So nexhunt's job is: use `nexutil` to control the radio, raw sockets to move frames, and standard parsers (`tshark`) and crackers (`aircrack-ng`, which is offline and file-based, so it never touches `osdep`) for the rest.
+What *does* work is the **Nexmon injection shim**: `aireplay-ng` run with `LD_PRELOAD=libfakeioctl.so` (plus `libnexmon.so`). That shim intercepts the `ioctl` calls aircrack makes and routes injection through the Nexmon firmware — the same mechanism the **Hijacker** app uses. So nexhunt's `deauth()` shells out to a staged Android `aireplay-ng` under that shim. Full details, and the one-time staging step, are in **[Deauth / injection](deauth-injection.md)**.
+
+So nexhunt's job is: `nexutil` to control the radio, `tcpdump` (raw sockets) to capture, `aireplay-ng` + the Nexmon shim to inject, and standard `tshark` / `aircrack-ng` (offline, file-based, never touches `osdep`) for parsing and cracking.
 
 ## A wrinkle: the frames look like Ethernet
 
 When you capture on the Nexmon interface, the kernel reports the link type as **`EN10MB` (Ethernet)** rather than the expected `radiotap`. The frames *are* radiotap-wrapped 802.11 — the label is just wrong. If you hand them straight to `tshark` it misreads them.
 
-nexhunt fixes this the same way you would by hand: it re-tags the capture with **`editcap -T ieee-802-11-radiotap`** before parsing. After that, `tshark` decodes beacons, data frames, and EAPOL handshakes perfectly.
+nexhunt fixes this the same way you would by hand: it re-tags the capture with **`editcap -F pcap -T ieee-802-11-radiotap`** before parsing. After that, `tshark` decodes beacons, data frames, and EAPOL handshakes perfectly.
 
 ## Putting it together
 
@@ -49,7 +50,7 @@ Here's the whole pipeline for a scan:
 nexutil -m2                     enable monitor mode (firmware)
 nexutil -s0x1001 -v0x1006       set channel 6 (chanspec = 0x1000 + channel)
 tcpdump -i wlan0 -Z root ...    capture raw frames to a pcap
-editcap -T ieee-802-11-radiotap re-tag as radiotap
+editcap -F pcap -T ieee-802-11-radiotap re-tag as radiotap
 tshark -T fields ...            extract BSSID/SSID/channel/signal/clients
                                 → nexhunt parses into a numbered table
 ```
@@ -57,17 +58,17 @@ tshark -T fields ...            extract BSSID/SSID/channel/signal/clients
 For a deauth:
 
 ```
-nexutil -m2 ; set channel
-build 34-byte frame: radiotap + 802.11 deauth (addr1=client, addr2/3=AP)
-raw AF_PACKET socket .send(frame) × N
+disassociate (stop supplicant + bounce wlan0)   free the channel lock
+nexutil -m2 ; set channel                        monitor on the AP's channel
+LD_PRELOAD=/root/nexinj/libfakeioctl.so \        Nexmon injection shim
+  aireplay-ng --deauth N -a <AP> [-c <client>] wlan0
 ```
 
-## The bytes of a deauth frame
+## A deauth frame, for the curious
 
-For the curious, here's exactly what nexhunt injects (34 bytes):
+aireplay builds and sends the deauth frames; here's what one looks like on the air (26 bytes of 802.11, after any radiotap header):
 
 ```
-00 00 08 00 00 00 00 00   radiotap header (version 0, length 8, no fields)
 c0 00                     frame control: type=management, subtype=deauth(12)
 00 00                     duration
 ff ff ff ff ff ff         addr1 = receiver (broadcast, or a specific client)
@@ -77,7 +78,11 @@ ff ff ff ff ff ff         addr1 = receiver (broadcast, or a specific client)
 07 00                     reason code 7 ("class 3 frame from nonassociated STA")
 ```
 
-Spoofing the AP as the source is what makes the client believe the network kicked it off.
+Spoofing the AP as the source is what makes the client believe the network kicked it off. (nexhunt used to build this frame itself and inject it on a raw socket — that's the approach that *looked* right but never radiated. aireplay-under-the-shim is what actually transmits.)
+
+## The channel lock
+
+One more real-world snag: while the phone is **associated** to a Wi-Fi network — especially a 5 GHz one — the firmware pins the monitor channel to that network's channel and ignores channel-set, so 2.4 GHz hopping fails. nexhunt handles this automatically: before the first capture of a session it **disassociates** (stops the supplicant and bounces `wlan0`), which frees the channel; `restore_wifi()` reconnects afterward. You never have to touch Wi-Fi settings. (Note: this card only does reliable monitor/injection on **2.4 GHz** — a 5 GHz target, or a target whose clients are on 5 GHz, is out of reach.)
 
 ## Why Wi-Fi restore is awkward
 

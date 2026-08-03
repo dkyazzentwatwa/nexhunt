@@ -1,12 +1,5 @@
 <resources>
-    <color name="nexhunt_black">#050505</color>
-    <color name="nexhunt_surface">#101010</color>
-    <color name="nexhunt_orange">#FF9800</color>
-    <color name="nexhunt_orange_bright">#FFB300</color>
-    <color name="nexhunt_bg">#050505</color>
-    <color name="nexhunt_text">#FFB74D</color>
-    <color name="nexhunt_muted">#B8792A</color>
-    <color name="nexhunt_warning_bg">#241500</color>
-    <color name="nexhunt_ok">#65D889</color>
-    <color name="nexhunt_error">#FF6B5E</color>
+    <!-- Used only by the window/splash theme before Compose draws its own surfaces. -->
+    <color name="nexhunt_bg">#0B0D10</color>
+    <color name="ic_launcher_background">#0B0D10</color>
 </resources>

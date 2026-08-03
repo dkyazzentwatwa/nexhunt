@@ -85,6 +85,7 @@ object BackendCommand {
     const val CHROOT = "/data/local/nhsystem/kali-armhf"
     const val PYTHON = "/usr/bin/python3"
     const val BACKEND = "/usr/local/bin/nexhunt"
+    const val BROADCAST = "ff:ff:ff:ff:ff:ff"
 
     fun json(vararg arguments: String): List<String> = arguments.toList()
 }

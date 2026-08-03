@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Nexhunt</string>
-    <string name="authorized_warning">For networks you own or are explicitly authorized to test. Active testing can interrupt Wi‑Fi.</string>
+    <string name="authorized_warning">For networks you own or are explicitly authorized to test. Monitor mode interrupts Wi‑Fi while active.</string>
 </resources>

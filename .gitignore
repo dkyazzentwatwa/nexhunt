@@ -8,3 +8,6 @@ android/app/build/
 android/local.properties
 android/.idea/
 *.iml
+
+# macOS
+.DS_Store

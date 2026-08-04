@@ -51,6 +51,22 @@ You'll get a menu:
 > 2
 ```
 
+The interactive terminal UI also provides grouped **System**, **Discovery**,
+**Passive handshake**, **Evidence**, and **Targeted testing** areas. From the
+phone, use **System → Field check** before leaving for a field session, then
+**Discovery → Scan networks**. The scan is saved as
+`/root/nexhunt/reports/latest-scan.json` and can be exported from **Evidence**.
+
+For receive-only join/leave testing, use **Discovery → Management capture**.
+It saves converted pcaps under `/root/nexhunt/captures/` and reports observed
+disassociation and deauthentication management frames. This mode does not
+transmit. The Android app currently remains focused on the handshake workflow;
+the terminal UI is the richer reference surface.
+
+Long passive sessions use a small rotating tcpdump ring so live `tshark`
+analysis remains bounded. A temporary analysis timeout is logged and skipped
+instead of terminating the capture; the next rotation is analyzed normally.
+
 **Passive capture is the recommended mode** and the default workflow: pick a 2.4 GHz channel to *park* on, and nexhunt silently records the WPA handshake of **every** network on that channel as devices join or rejoin — no deauth, no transmitting, works on any Nexmon phone (even ones that can't inject). Or drive it straight from the command line:
 
 ```bash

@@ -35,6 +35,7 @@ SUPPLICANT_SVC = "p2p_supplicant"   # Android 6 combined station+p2p supplicant
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 DEFAULT_IFACE = "wlan0"
 HANDSHAKE_DIR = "/root/handshakes"
+FIELD_CAPTURE_DIR = "/root/nexhunt/captures"
 LOG_DIR = "/root/nexhunt"
 LOG_FILE = "/root/nexhunt/nexhunt.log"
 # Second, user-facing copy of the log on the phone's Internal storage, so a
@@ -678,6 +679,11 @@ def _pcap_ready(path):
         return False
 
 
+def _passive_capture_paths(raw, slots=4):
+    """Return the base and tcpdump's possible rotated file names."""
+    return [raw] + [raw + str(index) for index in range(slots)]
+
+
 def _stop_proc(proc, timeout=5):
     """Terminate a subprocess, wait, escalate to kill on timeout, and reap it
     so no zombie/tcpdump is left behind. Best-effort; never raises."""
@@ -838,7 +844,6 @@ def passive_capture(channel, poll=4, on_event=None):
     ensure_monitor(channel)                 # disassociate + monitor + park
     scratch = tempfile.mkdtemp(prefix="nexhunt_pass_")
     raw = os.path.join(scratch, "cap.pcap")
-    snap = os.path.join(scratch, "snap.pcap")
     proc = None
     saved = {}                              # bssid -> saved path
     ssids = {}                              # bssid -> ssid (learned from beacons)
@@ -846,7 +851,8 @@ def passive_capture(channel, poll=4, on_event=None):
     try:
         try:
             proc = subprocess.Popen(
-                ["tcpdump", "-i", DEFAULT_IFACE, "-U", "-Z", "root", "-w", raw],
+                ["tcpdump", "-i", DEFAULT_IFACE, "-U", "-G", "60", "-W", "4",
+                 "-Z", "root", "-w", raw],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             log_event("passive", "error", "tcpdump not found", channel=channel)
@@ -858,35 +864,42 @@ def passive_capture(channel, poll=4, on_event=None):
                 on_event({"event": "passive_tick", "channel": channel,
                           "elapsed": int(time.time() - start),
                           "handshakes": len(saved), "aps_seen": len(ssids)})
-            if not _pcap_ready(raw):
-                continue
-            try:
-                convert(raw, snap)          # tolerate torn tail; retry next poll
-            except NexhuntError:
-                continue
-            for b, info in parse_aps(_tshark(
-                    snap, "wlan.fc.type_subtype==0x0008", TSHARK_AP_FIELDS)).items():
-                ssids.setdefault(b, info.get("ssid") or b)
-            fresh = [b for b in complete_bssids(_tshark(
-                snap, "eapol",
-                ["-e", "wlan.bssid", "-e", "wlan_rsna_eapol.keydes.msgnr"]))
-                if b not in saved]
-            for b in fresh:
-                ssid = ssids.get(b, b)
-                out = os.path.join(HANDSHAKE_DIR, "%s_%s_%d.pcap" % (
-                    _safe_name(ssid), b.replace(":", ""), int(time.time())))
+            for index, input_pcap in enumerate(_passive_capture_paths(raw)):
+                if not _pcap_ready(input_pcap):
+                    continue
+                snap = os.path.join(scratch, "snap%d.pcap" % index)
                 try:
-                    _extract_handshake(snap, b, out)
-                except NexhuntError:
+                    convert(input_pcap, snap)  # tolerate torn tail; retry next poll
+                    ap_lines = _tshark(
+                        snap, "wlan.fc.type_subtype==0x0008", TSHARK_AP_FIELDS)
+                    eapol_lines = _tshark(
+                        snap, "eapol",
+                        ["-e", "wlan.bssid", "-e", "wlan_rsna_eapol.keydes.msgnr"])
+                except NexhuntError as error:
+                    if error.rc == 124:
+                        log_event("passive", "analysis_timeout", channel=channel,
+                                  path=input_pcap)
+                        continue
+                    raise
+                for b, info in parse_aps(ap_lines).items():
+                    ssids.setdefault(b, info.get("ssid") or b)
+                fresh = [b for b in complete_bssids(eapol_lines) if b not in saved]
+                for b in fresh:
+                    ssid = ssids.get(b, b)
                     out = os.path.join(HANDSHAKE_DIR, "%s_%s_%d.pcap" % (
                         _safe_name(ssid), b.replace(":", ""), int(time.time())))
-                    convert(raw, out)       # fallback: full snapshot, still crackable
-                saved[b] = out
-                print("\n[+] handshake: %s (%s) -> %s" % (ssid, b, out))
-                log_event("passive", "saved", channel=channel, path=out)
-                if on_event:
-                    on_event({"event": "handshake", "bssid": b, "ssid": ssid,
-                              "path": out})
+                    try:
+                        _extract_handshake(snap, b, out)
+                    except NexhuntError:
+                        out = os.path.join(HANDSHAKE_DIR, "%s_%s_%d.pcap" % (
+                            _safe_name(ssid), b.replace(":", ""), int(time.time())))
+                        convert(input_pcap, out)  # fallback: whole rotated segment
+                    saved[b] = out
+                    print("\n[+] handshake: %s (%s) -> %s" % (ssid, b, out))
+                    log_event("passive", "saved", channel=channel, path=out)
+                    if on_event:
+                        on_event({"event": "handshake", "bssid": b, "ssid": ssid,
+                                  "path": out})
             print("\r    ch%d | %ds | %d handshakes | %d APs seen   "
                   % (channel, int(time.time() - start), len(saved), len(ssids)),
                   end="", flush=True)
@@ -896,6 +909,53 @@ def passive_capture(channel, poll=4, on_event=None):
         _stop_proc(proc)
         shutil.rmtree(scratch, ignore_errors=True)
     return saved
+
+
+def management_capture(channel, duration=60):
+    """Passively save a channel capture and summarize disassociation events.
+
+    This is deliberately receive-only. It preserves the converted pcap so a
+    field session can be reviewed later instead of reducing the run to a
+    handshake count and deleting the raw evidence.
+    """
+    if not channel_supported(channel):
+        raise ValueError("channel must be 1-14 (2.4GHz)")
+    if duration < 1:
+        raise ValueError("duration must be at least 1 second")
+    os.makedirs(FIELD_CAPTURE_DIR, exist_ok=True)
+    scratch = tempfile.mkdtemp(prefix="nexhunt_mgmt_")
+    raw = os.path.join(scratch, "field.pcap")
+    converted = os.path.join(scratch, "field_rt.pcap")
+    proc = None
+    try:
+        ensure_monitor(channel)
+        proc = subprocess.Popen(
+            ["tcpdump", "-i", DEFAULT_IFACE, "-U", "-Z", "root", "-w", raw],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.time() + duration
+        while time.time() < deadline:
+            time.sleep(min(1, max(0, deadline - time.time())))
+        _stop_proc(proc)
+        proc = None
+        if not _pcap_ready(raw):
+            return None
+        convert(raw, converted)
+        out = os.path.join(
+            FIELD_CAPTURE_DIR,
+            "management_ch%d_%s.pcap" % (channel, time.strftime("%Y%m%d-%H%M%S")),
+        )
+        shutil.copyfile(converted, out)
+        rows = _tshark(
+            out,
+            "wlan.fc.type==0 && (wlan.fc.subtype==10 || wlan.fc.subtype==12)",
+            ["-e", "wlan.fc.subtype", "-e", "wlan.sa", "-e", "wlan.da", "-e", "wlan.bssid"],
+        )
+        disassoc = sum(1 for row in rows if row.split("\t", 1)[0] == "10")
+        deauth = sum(1 for row in rows if row.split("\t", 1)[0] == "12")
+        return {"path": out, "frames": len(rows), "disassoc": disassoc, "deauth": deauth}
+    finally:
+        _stop_proc(proc)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -1013,11 +1073,51 @@ def on_exit():
         print("[!] storage FUSE down. Fix: setprop ctl.restart vold")
 
 
+ANSI = {
+    "reset": "\033[0m",
+    "bold": "\033[1m",
+    "dim": "\033[2m",
+    "red": "\033[31m",
+    "green": "\033[32m",
+    "yellow": "\033[33m",
+    "blue": "\033[34m",
+    "magenta": "\033[35m",
+    "cyan": "\033[36m",
+    "white": "\033[37m",
+}
+
+
+def colors_enabled(stream=None):
+    """Use color only when the terminal can reasonably display ANSI codes."""
+    override = os.environ.get("NEXHUNT_COLOR", "").lower()
+    if override in ("0", "no", "false", "off") or "NO_COLOR" in os.environ:
+        return False
+    if override in ("1", "yes", "true", "on"):
+        return True
+    stream = stream or sys.stdout
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def ui(text, color=None, *, bold=False, dim=False):
+    """Style human TUI text while leaving pipes, logs, and JSON untouched."""
+    if not colors_enabled() or not (color or bold or dim):
+        return text
+    codes = []
+    if bold:
+        codes.append(ANSI["bold"])
+    if dim:
+        codes.append(ANSI["dim"])
+    if color:
+        codes.append(ANSI[color])
+    return "".join(codes) + text + ANSI["reset"]
+
+
 def banner():
-    print("=" * 48)
-    print(" nexhunt - Nexmon Wi-Fi toolkit (wlan0/BCM4339)")
-    print(" For networks you OWN or are authorized to test.")
-    print("=" * 48)
+    print(ui("+------------------------------------------------+", "cyan", bold=True))
+    print(ui("|  N E X H U N T   //   L I N U X  F I E L D    |", "cyan", bold=True))
+    print(ui("|  Nexmon Wi-Fi toolkit  -  wlan0 / BCM4339     |", "magenta"))
+    print(ui("+------------------------------------------------+", "cyan", bold=True))
+    print(ui("  authorized networks only · passive-first", "yellow", dim=True))
 
 
 # --------------------------------------------------------------------------
@@ -1027,17 +1127,17 @@ def banner():
 def _menu(title, options):
     """options: list of (label, callable). Loops until Back (0)."""
     while True:
-        print("\n-- %s --" % title)
+        print("\n" + ui("-- %s --" % title, "blue", bold=True))
         for i, (label, _fn) in enumerate(options, 1):
-            print("  %d) %s" % (i, label))
-        print("  0) Back")
-        choice = input("> ").strip()
+            print(ui("  %d) " % i, "cyan", bold=True) + label)
+        print(ui("  0) Back", "dim"))
+        choice = input(ui("> ", "green", bold=True)).strip()
         if choice == "0":
             return
         try:
             idx = int(choice) - 1
         except (ValueError, IndexError):
-            print("[!] pick a number from the list")
+            print(ui("[!] pick a number from the list", "red"))
             continue
         if 0 <= idx < len(options):
             try:
@@ -1046,9 +1146,9 @@ def _menu(title, options):
                 # A must-succeed command failed; log it, tell the user, and
                 # keep the app alive so wifi still gets restored on exit.
                 log_event("menu", "error", str(e))
-                print("[!] %s" % e)
+                print(ui("[!] %s" % e, "red"))
         else:
-            print("[!] pick a number from the list")
+            print(ui("[!] pick a number from the list", "red"))
 
 
 class Session:
@@ -1060,16 +1160,89 @@ class Session:
         monitor_on()
         print("[*] scanning ch 1-11 ...")
         self.aps, self.clients = scan()
+        snapshot_path = write_scan_snapshot(self.aps, self.clients)
         log_event("scan", "ok")
         print("[+] %d APs, %d with clients" % (len(self.aps), len(self.clients)))
+        self.show_scan()
+        print("[+] scan snapshot: %s" % snapshot_path)
+
+    def show_scan(self):
+        if not self.aps:
+            print("[!] no networks observed in the last scan")
+            return
+        print("\n  #  SSID                  CH  PWR  ENC   CLIENTS  BSSID")
+        for i, a in enumerate(self._ap_list(), 1):
+            print("  %-2d %-20s %3d %4d  %-5s %5d    %s" % (
+                i, a["ssid"][:20], a["channel"], a["signal"], a["enc"],
+                len(self.clients.get(a["bssid"], set())), a["bssid"]))
+
+    def do_field_check(self):
+        print("[*] running field preflight")
+        problems = preflight()
+        info = _device_info()
+        print("device: %s" % info.get("model", "unknown"))
+        print("firmware: %s" % info.get("firmware", "unknown"))
+        print("interface: %s" % DEFAULT_IFACE)
+        print("monitor: %s" % monitor_state())
+        print("captures: %s" % FIELD_CAPTURE_DIR)
+        print("handshakes: %s" % HANDSHAKE_DIR)
+        if problems:
+            print("[!] preflight failed:")
+            for problem in problems:
+                print("  - %s" % problem)
+        else:
+            print("[+] preflight OK")
+
+    def do_management_capture(self):
+        print("Passive management capture records packets only; it does not transmit.")
+        sel = input("channel (1-14)> ").strip()
+        try:
+            channel = int(sel)
+            duration = int(input("duration seconds [60]> ").strip() or "60")
+            result = management_capture(channel, duration)
+        except (ValueError, NexhuntError) as error:
+            print("[!] %s" % error)
+            return
+        if not result:
+            print("[!] no packets captured")
+            return
+        log_event("management_capture", "ok", channel=channel,
+                  path=result["path"], disassoc=result["disassoc"],
+                  deauth=result["deauth"])
+        print("[+] saved: %s" % result["path"])
+        print("[+] management frames: %d" % result["frames"])
+        print("[+] disassociation: %d" % result["disassoc"])
+        print("[+] deauthentication: %d" % result["deauth"])
+
+    def do_discovery_menu(self):
+        _menu("discovery", [
+            ("Scan networks            - channels, signal, clients", self.do_scan),
+            ("Show last scan           - render the saved results", self.show_scan),
+            ("Management capture       - passive disassoc/deauth watch", self.do_management_capture),
+        ])
 
     def do_passive(self):
         """Park on a channel and passively grab handshakes from every AP on it."""
-        busy = sorted(set(a["channel"] for a in self.aps.values()
-                          if channel_supported(a["channel"])))
-        if busy:
-            print("channels with APs from the last scan: %s"
-                  % ", ".join(str(c) for c in busy))
+        rows = self._ap_list()
+        if rows:
+            print("\nNetworks discovered in the last scan:")
+            print("  #  SSID                  CHANNEL  SIGNAL  BSSID")
+            for i, ap in enumerate(rows, 1):
+                print("  %-2d %-20s %7d  %6d  %s" % (
+                    i, ap["ssid"][:20], ap["channel"], ap["signal"], ap["bssid"]))
+            print("  0) Enter a channel manually")
+            choice = input("select network/channel> ").strip()
+            if choice != "0":
+                try:
+                    channel = rows[int(choice) - 1]["channel"]
+                except (ValueError, IndexError):
+                    print("[!] invalid network selection")
+                    return
+                print("[*] selected channel %d for %s" %
+                      (channel, rows[int(choice) - 1]["ssid"]))
+                saved = passive_capture(channel)
+                print("[+] passive session complete: %d handshakes" % len(saved))
+                return
         sel = input("channel to park on (1-14)> ").strip()
         try:
             channel = int(sel)
@@ -1079,7 +1252,69 @@ class Session:
         if not channel_supported(channel):
             print("[!] channel must be 1-14 (2.4GHz)")
             return
-        passive_capture(channel)
+        saved = passive_capture(channel)
+        print("[+] passive session complete: %d handshakes" % len(saved))
+
+    def do_captures(self):
+        os.makedirs(HANDSHAKE_DIR, exist_ok=True)
+        os.makedirs(FIELD_CAPTURE_DIR, exist_ok=True)
+        rows = []
+        for directory in (HANDSHAKE_DIR, FIELD_CAPTURE_DIR):
+            for name in sorted(os.listdir(directory)):
+                path = os.path.join(directory, name)
+                if name.endswith(".pcap") and os.path.isfile(path):
+                    rows.append((directory, _capture_metadata(path)))
+        if not rows:
+            print("[!] no captures found")
+            return
+        print("\n  #  TYPE          FILE                                      SIZE  STATUS")
+        for i, (directory, row) in enumerate(rows, 1):
+            kind = "handshake" if directory == HANDSHAKE_DIR else "management"
+            status = "complete" if row.get("complete") else "observed"
+            print("  %-2d %-12s %-40s %6d  %s" % (
+                i, kind, row["name"][:40], row["size"], status))
+        print("\nUse the Reports menu to export the last scan.")
+
+    def do_evidence_menu(self):
+        _menu("evidence", [
+            ("View captures            - files, sizes, handshake status", self.do_captures),
+            ("Export reports           - JSON or Markdown scan report", self.do_reports),
+            ("Crack a handshake        - offline wordlist test", self.do_crack),
+        ])
+
+    def do_reports(self):
+        source = os.path.join(REPORT_DIR, "latest-scan.json")
+        if not os.path.exists(source):
+            print("[!] run a scan before exporting a report")
+            return
+        print("1) JSON report\n2) Markdown report\n0) Back")
+        choice = input("> ").strip()
+        if choice not in ("1", "2"):
+            return
+        fmt = "json" if choice == "1" else "markdown"
+        path = write_report(fmt)
+        print("[+] report written: %s" % path)
+
+    def do_status(self):
+        print("device: %s" % _device_info().get("model", "unknown"))
+        print("firmware: %s" % _device_info().get("firmware", "unknown"))
+        print("monitor: %s" % monitor_state())
+        print("channel: %s" % _nex("-k")[1].strip())
+        print("log: %s" % _log_location_hint())
+
+    def do_restore(self):
+        print("[*] restoring Wi-Fi")
+        result = restore_wifi()
+        print("restore states: %s" % " -> ".join(result["states"]))
+        if result["failure_reason"]:
+            print("restore note: %s" % result["failure_reason"])
+
+    def do_system_menu(self):
+        _menu("system", [
+            ("Field check              - device, tools, monitor, storage", self.do_field_check),
+            ("Radio/status             - monitor, channel, firmware, log", self.do_status),
+            ("Restore Wi-Fi            - return to managed mode", self.do_restore),
+        ])
 
     def _ap_list(self):
         return sorted(self.aps.values(), key=lambda a: a["signal"], reverse=True)
@@ -1197,10 +1432,11 @@ def main():
     atexit.register(on_exit)
     s = Session()
     _menu("main", [
-        ("Scan networks           - see who's out there + their channels", s.do_scan),
-        ("Passive capture   [best] - park on a channel, grab handshakes", s.do_passive),
-        ("Active capture           - deauth a target to force a handshake", s.do_targets),
-        ("Crack a capture", s.do_crack),
+        ("System                   - field check, radio, restore", s.do_system_menu),
+        ("Discovery                - scan, results, management watch", s.do_discovery_menu),
+        ("Passive handshake        - park on a channel, receive only", s.do_passive),
+        ("Evidence                 - captures, reports, offline crack", s.do_evidence_menu),
+        ("Targeted testing         - authorized capture/deauth tools", s.do_targets),
     ])
 
 
@@ -1293,20 +1529,7 @@ def _json_scan(channels, dwell):
     aps, clients = scan(channels=channels, dwell=dwell, event_sink=_json_emit)
     ap_rows = sorted(aps.values(), key=lambda row: row["signal"], reverse=True)
     client_rows = {bssid: sorted(values) for bssid, values in clients.items()}
-    snapshot = {
-        "schema": 1,
-        "generated_at": time.time(),
-        "device": _device_info(),
-        "channels": channels,
-        "dwell_seconds": dwell,
-        "aps": ap_rows,
-        "clients": client_rows,
-    }
-    os.makedirs(REPORT_DIR, exist_ok=True)
-    snapshot_path = os.path.join(REPORT_DIR, "latest-scan.json")
-    with open(snapshot_path, "w") as handle:
-        json.dump(snapshot, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    snapshot_path = write_scan_snapshot(aps, clients, channels=channels, dwell=dwell)
     _json_emit({"event": "scan_result", "aps": ap_rows, "clients": client_rows,
                 "snapshot": snapshot_path})
     return 0
@@ -1374,25 +1597,51 @@ def _report_markdown(snapshot):
     return "\n".join(lines) + "\n"
 
 
+def write_scan_snapshot(aps, clients, channels=None, dwell=3):
+    """Persist the latest scan for both the TUI and Android report flows."""
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    snapshot = {
+        "schema": 1,
+        "generated_at": time.time(),
+        "device": _device_info(),
+        "channels": list(channels) if channels is not None else list(range(1, 12)),
+        "dwell_seconds": dwell,
+        "aps": sorted(aps.values(), key=lambda row: row["signal"], reverse=True),
+        "clients": {bssid: sorted(values) for bssid, values in clients.items()},
+    }
+    path = os.path.join(REPORT_DIR, "latest-scan.json")
+    with open(path, "w") as handle:
+        json.dump(snapshot, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    return path
+
+
+def write_report(fmt="json"):
+    """Write a report from the persisted latest scan and return its path."""
+    source = os.path.join(REPORT_DIR, "latest-scan.json")
+    if not os.path.exists(source):
+        raise NexhuntError(["report"], 1, "run a scan before exporting a report")
+    with open(source) as handle:
+        snapshot = json.load(handle)
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    extension = "json" if fmt == "json" else "md"
+    path = os.path.join(REPORT_DIR, "nexhunt-report.%s" % extension)
+    content = (json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
+               if fmt == "json" else _report_markdown(snapshot))
+    with open(path, "w") as handle:
+        handle.write(content)
+    return path
+
+
 def _json_report(fmt):
     source = os.path.join(REPORT_DIR, "latest-scan.json")
     if not os.path.exists(source):
         _json_emit({"event": "error", "code": "no_scan",
                     "message": "run a scan before exporting a report"})
         return 1
-    with open(source) as handle:
-        snapshot = json.load(handle)
-    os.makedirs(REPORT_DIR, exist_ok=True)
-    extension = "json" if fmt == "json" else "md"
-    path = os.path.join(REPORT_DIR, "nexhunt-report.%s" % extension)
-    if fmt == "json":
-        content = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
-    else:
-        content = _report_markdown(snapshot)
-    with open(path, "w") as handle:
-        handle.write(content)
+    path = write_report(fmt)
     _json_emit({"event": "report_complete", "format": fmt, "path": path,
-                "bytes": len(content.encode("utf-8"))})
+                    "bytes": os.path.getsize(path)})
     return 0
 
 

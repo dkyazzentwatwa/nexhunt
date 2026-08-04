@@ -37,6 +37,46 @@ class TestChanspec(unittest.TestCase):
             nexhunt.chanspec(15)
 
 
+class TestEvidenceHelpers(unittest.TestCase):
+    def test_write_scan_snapshot_preserves_scan_settings(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(nexhunt, "REPORT_DIR", directory), \
+             mock.patch.object(nexhunt, "_device_info", return_value={"model": "Nexus 5"}):
+            path = nexhunt.write_scan_snapshot(
+                {"ap": {"bssid": "aa", "ssid": "lab", "signal": -40,
+                        "channel": 6, "enc": "WPA2"}},
+                {"ap": {"bb:bb:bb:bb:bb:bb"}},
+                channels=[6], dwell=8,
+            )
+            with open(path) as handle:
+                snapshot = json.load(handle)
+        self.assertEqual(snapshot["channels"], [6])
+        self.assertEqual(snapshot["dwell_seconds"], 8)
+        self.assertEqual(snapshot["aps"][0]["ssid"], "lab")
+
+    def test_management_capture_rejects_invalid_channel_and_duration(self):
+        with self.assertRaises(ValueError):
+            nexhunt.management_capture(0)
+        with self.assertRaises(ValueError):
+            nexhunt.management_capture(6, duration=0)
+
+
+class TestTuiTheme(unittest.TestCase):
+    def test_colors_are_off_for_non_tty_output(self):
+        self.assertFalse(nexhunt.colors_enabled(io.StringIO()))
+        self.assertEqual(nexhunt.ui("menu" , "cyan"), "menu")
+
+    def test_no_color_override_wins(self):
+        with mock.patch.dict(os.environ, {"NEXHUNT_COLOR": "1", "NO_COLOR": "1"}, clear=False):
+            self.assertFalse(nexhunt.colors_enabled(io.StringIO()))
+
+    def test_force_color_adds_ansi(self):
+        with mock.patch.dict(os.environ, {"NEXHUNT_COLOR": "1"}, clear=True):
+            rendered = nexhunt.ui("menu", "cyan")
+        self.assertIn("\033[36m", rendered)
+        self.assertIn("menu", rendered)
+
+
 class TestDeauthInject(unittest.TestCase):
     def test_cmd_broadcast(self):
         cmd = nexhunt._deauth_cmd("94:6a:77:49:d5:65", bursts=4)

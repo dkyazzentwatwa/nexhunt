@@ -30,7 +30,8 @@ class NexhuntViewModel @JvmOverloads constructor(
         override fun onEvent(event: BackendEvent) = _uiState.update { reduceUi(it, event) }
         override fun onFinished(exitCode: Int) {
             _uiState.update {
-                it.copy(busy = false, passive = it.passive.copy(running = false, stopping = false))
+                it.copy(busy = false, runningCommand = null,
+                    passive = it.passive.copy(running = false, stopping = false))
             }
         }
     }
@@ -58,8 +59,9 @@ class NexhuntViewModel @JvmOverloads constructor(
         val current = _uiState.value
         if (current.busy || current.passive.running) return
         _uiState.update {
-            it.copy(passive = it.passive.copy(running = true, stopping = false,
-                channel = channel, elapsed = 0, apsSeen = 0, handshakes = emptyList()))
+            it.copy(runningCommand = "passive",
+                passive = it.passive.copy(running = true, stopping = false,
+                    channel = channel, elapsed = 0, apsSeen = 0, handshakes = emptyList()))
         }
         bridge.runJson(listOf("passive", "--channel", channel.toString()), listener)
     }
@@ -68,6 +70,14 @@ class NexhuntViewModel @JvmOverloads constructor(
         if (!_uiState.value.passive.running) return
         _uiState.update { it.copy(passive = it.passive.copy(stopping = true)) }
         bridge.signalStopPassive()
+    }
+
+    /** Generic Stop-current-command. Sends SIGTERM to whichever `--json <cmd>`
+     *  the bridge is running (scan/capture/deauth/crack/…), unblocking the UI
+     *  before the command's natural completion. No-op if idle. */
+    fun stopCurrent() {
+        val running = _uiState.value.runningCommand ?: return
+        bridge.signalStopCommand(running)
     }
 
     // ---- capture / deauth / captures / crack --------------------------------
@@ -108,7 +118,10 @@ class NexhuntViewModel @JvmOverloads constructor(
     private fun launch(arguments: List<String>) {
         val current = _uiState.value
         if (current.busy || current.passive.running) return   // one command at a time
-        _uiState.update { it.copy(busy = true) }
+        // First positional is the --json subcommand name (scan/capture/…). Used
+        // by stopCurrent() to build the correct pkill -f pattern.
+        val command = arguments.firstOrNull()
+        _uiState.update { it.copy(busy = true, runningCommand = command) }
         bridge.runJson(arguments, listener)
     }
 

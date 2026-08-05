@@ -143,6 +143,7 @@ fun NexhuntApp(vm: NexhuntViewModel) {
                     onStartScan = { vm.runScan() },
                     onRestore = vm::restore,
                     onOpenDetail = { detailBssid = it.bssid },
+                    onStopCurrent = vm::stopCurrent,
                     modifier = content,
                 )
                 tab == Destination.PASSIVE -> PassiveScreen(

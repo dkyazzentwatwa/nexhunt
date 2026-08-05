@@ -53,14 +53,16 @@ class NetHunterBridge(
     }
 
     /**
-     * Ask a running passive session to stop cleanly. Process.destroy() on the `su`
-     * wrapper does not reliably reach the chrooted Python child, so the primary
-     * mechanism is SIGTERM straight to the backend process (the backend traps it and
-     * runs its Wi-Fi restore). Returns the signalling thread.
+     * SIGTERM the running invocation of the named `--json <command>` backend.
+     * Process.destroy() on the `su` wrapper does not reliably reach the chrooted
+     * Python child, so this is the only safe stop. Passive traps SIGTERM
+     * explicitly (running restore_wifi); other radio commands (scan, capture,
+     * deauth) restore via atexit; pure-compute commands (crack, captures,
+     * report) just die. Returns the signalling thread.
      */
-    fun signalStopPassive(): Thread {
+    fun signalStopCommand(command: String): Thread {
         val kill = ShellCommand.join(
-            listOf("pkill", "-TERM", "-f", "nexhunt --json passive"),
+            listOf("pkill", "-TERM", "-f", "nexhunt --json $command"),
         )
         val thread = Thread {
             try {
@@ -72,6 +74,10 @@ class NetHunterBridge(
         thread.start()
         return thread
     }
+
+    /** Backwards-compatible wrapper — passive was the only stop-able command
+     *  before signalStopCommand existed. */
+    fun signalStopPassive(): Thread = signalStopCommand("passive")
 
     /** Backstop teardown of the current root process (best-effort). */
     fun stop() {

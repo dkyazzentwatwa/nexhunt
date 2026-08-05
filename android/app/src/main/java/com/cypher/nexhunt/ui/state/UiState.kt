@@ -57,6 +57,10 @@ data class RestoreInfo(val ok: Boolean, val states: List<String>, val failureRea
  */
 data class UiState(
     val busy: Boolean = false,
+    /** The `--json <command>` currently running through the bridge, or null if
+     *  none. Used by screens to render a real Stop button (pkill -TERM against
+     *  this command) while busy, instead of only being able to kill passive. */
+    val runningCommand: String? = null,
     val statusLine: String = "Idle",
     val checks: List<DeviceCheck> = emptyList(),
     val preflightOk: Boolean? = null,

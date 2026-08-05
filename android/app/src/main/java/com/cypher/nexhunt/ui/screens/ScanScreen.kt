@@ -55,6 +55,7 @@ fun ScanScreen(
     onStartScan: () -> Unit,
     onRestore: () -> Unit,
     onOpenDetail: (AccessPoint) -> Unit,
+    onStopCurrent: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -112,8 +113,15 @@ fun ScanScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = onStartScan, enabled = !state.busy && !state.scan.running,
                             modifier = Modifier.weight(1f)) { Text(if (state.scan.running) "Scanning…" else "Start scan") }
-                        OutlinedButton(onClick = onRestore, enabled = !state.busy, modifier = Modifier.weight(1f)) {
-                            Text("Stop / restore")
+                        // While a command is streaming, offer a real Stop that
+                        // SIGTERMs it. When idle, fall back to a manual restore.
+                        if (state.busy && state.runningCommand != null) {
+                            OutlinedButton(onClick = onStopCurrent, modifier = Modifier.weight(1f)) {
+                                Text("Stop")
+                            }
+                        } else {
+                            OutlinedButton(onClick = onRestore, enabled = !state.busy,
+                                modifier = Modifier.weight(1f)) { Text("Stop / restore") }
                         }
                     }
                 }

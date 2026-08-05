@@ -38,7 +38,7 @@ confirmation. Preserve that gating.
 ## Commands
 
 ```bash
-python3 -m unittest -v                 # backend suite (99 tests), from repo root
+python3 -m unittest -v                 # backend suite (104 tests), from repo root
 python3 -m unittest test_nexhunt.ClassName.test_method
 python3 nexhunt.py --selftest          # off-device self-check
 ./deploy.sh                            # push nexhunt.py to the chroot over adb (md5-verified)

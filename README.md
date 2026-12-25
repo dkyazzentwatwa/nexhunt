@@ -3,11 +3,11 @@
 **A menu-driven Wi-Fi security toolkit for rooted phones with a Nexmon-patched Broadcom chip — no external adapter needed.**
 
 <p align="center">
-  <img src="docs/img/dashboard.png" width="180" alt="Dashboard: device readiness checks"/>
-  <img src="docs/img/scan.png" width="180" alt="Scan: active scan summary"/>
-  <img src="docs/img/passive.png" width="180" alt="Passive capture: live channel park"/>
-  <img src="docs/img/captures.png" width="180" alt="Captures: saved handshakes"/>
-  <img src="docs/img/reports.png" width="180" alt="Reports: export"/>
+  <img src="docs/img/dashboard.png" width="180" align="top" alt="Dashboard: device readiness checks"/>
+  <img src="docs/img/scan.png" width="180" align="top" alt="Scan: active scan summary"/>
+  <img src="docs/img/passive.png" width="180" align="top" alt="Passive capture: live channel park"/>
+  <img src="docs/img/captures.png" width="180" align="top" alt="Captures: saved handshakes"/>
+  <img src="docs/img/reports.png" width="180" align="top" alt="Reports: export"/>
 </p>
 
 nexhunt turns the phone's *internal* Wi-Fi card into a monitor-mode + packet-injection rig, so you can scan networks, capture WPA handshakes, send deauth frames, and crack captures — all from a simple numbered menu, no dongle required.

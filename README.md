@@ -2,6 +2,14 @@
 
 **A menu-driven Wi-Fi security toolkit for rooted phones with a Nexmon-patched Broadcom chip — no external adapter needed.**
 
+<p align="center">
+  <img src="docs/img/dashboard.png" width="180" alt="Dashboard: device readiness checks"/>
+  <img src="docs/img/scan.png" width="180" alt="Scan: active scan summary"/>
+  <img src="docs/img/passive.png" width="180" alt="Passive capture: live channel park"/>
+  <img src="docs/img/captures.png" width="180" alt="Captures: saved handshakes"/>
+  <img src="docs/img/reports.png" width="180" alt="Reports: export"/>
+</p>
+
 nexhunt turns the phone's *internal* Wi-Fi card into a monitor-mode + packet-injection rig, so you can scan networks, capture WPA handshakes, send deauth frames, and crack captures — all from a simple numbered menu, no dongle required.
 
 It exists because the standard tools (`airodump-ng`, `aireplay-ng`, `mdk3`) **don't work out of the box** on these chips: run from a plain shell they fail with `ioctl(SIOCSIWMODE) failed`. nexhunt captures with `tcpdump` + `nexutil` (no `osdep`), and — the part that took real digging — deauthenticates through the **Nexmon injection shim** (`aireplay-ng` under `LD_PRELOAD=libfakeioctl.so`, the same path the Hijacker app uses), because raw-socket injection is silently swallowed by this firmware. See [How it works](docs/how-it-works.md) and [Deauth / injection](docs/deauth-injection.md).
@@ -32,7 +40,7 @@ On a phone that already has NetHunter + the Kali chroot:
 
 ```bash
 # in the NetHunter Terminal (Kali chroot), as root:
-curl -O https://raw.githubusercontent.com/USER/nexhunt/main/nexhunt.py   # or copy it over
+curl -O https://raw.githubusercontent.com/dkyazzentwatwa/nexhunt/main/nexhunt.py   # or copy it over
 install -m755 nexhunt.py /usr/local/bin/nexhunt
 python3 /usr/local/bin/nexhunt
 ```

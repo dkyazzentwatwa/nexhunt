@@ -2,25 +2,23 @@ package com.cypher.nexhunt.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Polished dark-technical palette. One signature accent (refined amber, carried
-// over from the original brand orange) plus a cool "live" cyan for radio/passive
-// activity, over deep near-black slate surfaces.
-val Amber = Color(0xFFFFB454)
-val AmberBright = Color(0xFFFFCB7D)
-val OnAmber = Color(0xFF231800)
+// Black + orange, strict mono-accent. One signature orange is the only brand
+// color; a lighter "glow" orange marks live radio / passive activity (it used to
+// be cyan). Surfaces run from near-pure black up through neutral charcoals for a
+// terminal / instrument feel rather than the stock Material look.
+val Orange = Color(0xFFFF6A1A)        // signature accent (primary)
+val OrangeBright = Color(0xFFFF9142)  // hover / emphasis
+val OrangeGlow = Color(0xFFFFB454)    // live / scanning cue
+val OnOrange = Color(0xFF190A00)
 
-val Cyan = Color(0xFF56C7DB)
-val OnCyan = Color(0xFF00272E)
-val Live = Color(0xFF38BDF8)
+val BgDeep = Color(0xFF0A0A0B)
+val Surface = Color(0xFF121212)
+val SurfaceElevated = Color(0xFF171717)
+val SurfaceVariant = Color(0xFF1E1E1F)
+val Outline = Color(0xFF2E2A24)
 
-val BgDeep = Color(0xFF0B0D10)
-val Surface = Color(0xFF12161B)
-val SurfaceElevated = Color(0xFF171C22)
-val SurfaceVariant = Color(0xFF1B2129)
-val Outline = Color(0xFF2A323C)
-
-val TextPrimary = Color(0xFFE7ECF2)
-val TextMuted = Color(0xFF97A1AD)
+val TextPrimary = Color(0xFFF2EFEA)
+val TextMuted = Color(0xFF9A948C)
 
 val Ok = Color(0xFF4ADE80)
 val Warn = Color(0xFFFBBF24)

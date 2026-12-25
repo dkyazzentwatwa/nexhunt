@@ -1,5 +1,5 @@
 <resources>
     <!-- Used only by the window/splash theme before Compose draws its own surfaces. -->
-    <color name="nexhunt_bg">#0B0D10</color>
-    <color name="ic_launcher_background">#0B0D10</color>
+    <color name="nexhunt_bg">#0A0A0B</color>
+    <color name="ic_launcher_background">#0A0A0B</color>
 </resources>

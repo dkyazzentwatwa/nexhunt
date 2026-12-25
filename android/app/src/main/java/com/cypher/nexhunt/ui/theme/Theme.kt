@@ -13,15 +13,15 @@ import androidx.core.view.WindowCompat
 // Nexhunt commits to a single dark, technical look (dynamic color off) for brand
 // consistency across every device it runs on.
 private val NexhuntColors = darkColorScheme(
-    primary = Amber,
-    onPrimary = OnAmber,
+    primary = Orange,
+    onPrimary = OnOrange,
     primaryContainer = SurfaceVariant,
-    onPrimaryContainer = AmberBright,
-    secondary = Cyan,
-    onSecondary = OnCyan,
+    onPrimaryContainer = OrangeBright,
+    secondary = OrangeGlow,
+    onSecondary = OnOrange,
     secondaryContainer = SurfaceVariant,
-    onSecondaryContainer = Cyan,
-    tertiary = Live,
+    onSecondaryContainer = OrangeGlow,
+    tertiary = OrangeGlow,
     background = BgDeep,
     onBackground = TextPrimary,
     surface = Surface,

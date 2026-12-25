@@ -11,3 +11,6 @@ android/.idea/
 
 # macOS
 .DS_Store
+
+# Internal dev notes (kept local, not published)
+docs/dev/

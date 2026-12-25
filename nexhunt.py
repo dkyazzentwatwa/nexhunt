@@ -857,7 +857,8 @@ def passive_capture(channel, poll=4, on_event=None):
         except FileNotFoundError:
             log_event("passive", "error", "tcpdump not found", channel=channel)
             return saved
-        print("[*] parked on channel %d - passive capture, Ctrl-C to stop" % channel)
+        if not on_event:          # redundant with _json_passive's passive_started event
+            print("[*] parked on channel %d - passive capture, Ctrl-C to stop" % channel)
         while True:
             time.sleep(poll)
             if on_event:                        # live heartbeat every poll (JSON bridge)
@@ -895,16 +896,28 @@ def passive_capture(channel, poll=4, on_event=None):
                             _safe_name(ssid), b.replace(":", ""), int(time.time())))
                         convert(input_pcap, out)  # fallback: whole rotated segment
                     saved[b] = out
-                    print("\n[+] handshake: %s (%s) -> %s" % (ssid, b, out))
+                    # Interactive-menu-only output: on_event means a JSON bridge
+                    # (Android) is reading this same stdout line-by-line, and any
+                    # of our own print() here would share that stream. A no-newline
+                    # print (below) is the worst case: it gets concatenated onto
+                    # the *next* poll's JSON line, so that line no longer starts
+                    # with "{" and the bridge silently drops it (BackendEventParser
+                    # treats it as noise) -- which froze the app's elapsed counter
+                    # after the first tick. Interactive callers (on_event is None)
+                    # still get this human-readable progress text.
+                    if not on_event:
+                        print("\n[+] handshake: %s (%s) -> %s" % (ssid, b, out))
                     log_event("passive", "saved", channel=channel, path=out)
                     if on_event:
                         on_event({"event": "handshake", "bssid": b, "ssid": ssid,
                                   "path": out})
-            print("\r    ch%d | %ds | %d handshakes | %d APs seen   "
-                  % (channel, int(time.time() - start), len(saved), len(ssids)),
-                  end="", flush=True)
+            if not on_event:
+                print("\r    ch%d | %ds | %d handshakes | %d APs seen   "
+                      % (channel, int(time.time() - start), len(saved), len(ssids)),
+                      end="", flush=True)
     except KeyboardInterrupt:
-        print("\n[*] stopping passive capture (%d handshakes)" % len(saved))
+        if not on_event:          # redundant with _json_passive's passive_complete event
+            print("\n[*] stopping passive capture (%d handshakes)" % len(saved))
     finally:
         _stop_proc(proc)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -1795,7 +1808,7 @@ Multi-phone rig: run 'nexhunt passive N' on each phone with a different channel
 
 Run as root, inside the Kali NetHunter chroot.
 For networks you OWN or are authorized to test. See SECURITY.md.
-Docs: https://github.com/USER/nexhunt
+Docs: https://github.com/dkyazzentwatwa/nexhunt
 """ % VERSION
 
 

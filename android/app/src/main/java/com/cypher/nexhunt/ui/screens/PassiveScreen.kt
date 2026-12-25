@@ -44,7 +44,7 @@ import com.cypher.nexhunt.ui.components.MonoText
 import com.cypher.nexhunt.ui.components.SectionCard
 import com.cypher.nexhunt.ui.components.SectionHeader
 import com.cypher.nexhunt.ui.state.UiState
-import com.cypher.nexhunt.ui.theme.Cyan
+import com.cypher.nexhunt.ui.theme.OrangeGlow
 import com.cypher.nexhunt.ui.theme.Ok
 import com.cypher.nexhunt.ui.theme.Outline
 import com.cypher.nexhunt.ui.theme.TextMuted
@@ -69,7 +69,7 @@ fun PassiveScreen(
         item {
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.WifiTethering, null, tint = Cyan, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.WifiTethering, null, tint = OrangeGlow, modifier = Modifier.size(20.dp))
                     Text("Passive capture", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Text(
@@ -106,7 +106,7 @@ fun PassiveScreen(
                     onClick = { onStart(passive.channel) },
                     enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth().size(width = 0.dp, height = 52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Cyan,
+                    colors = ButtonDefaults.buttonColors(containerColor = OrangeGlow,
                         contentColor = MaterialTheme.colorScheme.onSecondary),
                 ) {
                     Icon(Icons.Filled.GraphicEq, null, modifier = Modifier.size(18.dp))
@@ -172,7 +172,7 @@ private fun TallyCard(state: UiState) {
     val p = state.passive
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (p.running) Cyan.copy(alpha = 0.5f) else Outline),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (p.running) OrangeGlow.copy(alpha = 0.5f) else Outline),
         shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -180,7 +180,7 @@ private fun TallyCard(state: UiState) {
                 if (p.running) LiveDot()
                 Text(if (p.running) "  LIVE" else "STOPPED",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (p.running) Cyan else TextMuted, fontWeight = FontWeight.Bold)
+                    color = if (p.running) OrangeGlow else TextMuted, fontWeight = FontWeight.Bold)
             }
             androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -208,13 +208,13 @@ private fun LiveDot() {
         initialValue = 1f, targetValue = 0.25f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse",
     )
-    Box(Modifier.size(8.dp).alpha(alpha).background(Cyan, CircleShape))
+    Box(Modifier.size(8.dp).alpha(alpha).background(OrangeGlow, CircleShape))
 }
 
 @Composable
 private fun ChannelPickChip(channel: Int, selected: Boolean, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val border = when { selected -> Cyan; busy -> Ok.copy(alpha = 0.6f); else -> Outline }
-    val bg = if (selected) Cyan.copy(alpha = 0.18f) else Color.Transparent
+    val border = when { selected -> OrangeGlow; busy -> Ok.copy(alpha = 0.6f); else -> Outline }
+    val bg = if (selected) OrangeGlow.copy(alpha = 0.18f) else Color.Transparent
     Box(
         Modifier
             .size(width = 46.dp, height = 40.dp)
@@ -224,7 +224,7 @@ private fun ChannelPickChip(channel: Int, selected: Boolean, busy: Boolean, enab
             .then(if (enabled) Modifier.clickable { onClick() } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        MonoText("$channel", color = if (selected) Cyan else MaterialTheme.colorScheme.onSurface)
+        MonoText("$channel", color = if (selected) OrangeGlow else MaterialTheme.colorScheme.onSurface)
     }
 }
 

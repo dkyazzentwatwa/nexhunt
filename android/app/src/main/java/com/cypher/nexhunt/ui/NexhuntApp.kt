@@ -36,11 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cypher.nexhunt.NexhuntViewModel
 import com.cypher.nexhunt.ui.components.ErrorBanner
+import com.cypher.nexhunt.ui.components.Wordmark
 import com.cypher.nexhunt.ui.screens.CapturesScreen
 import com.cypher.nexhunt.ui.screens.CrackDialog
 import com.cypher.nexhunt.ui.screens.DashboardScreen
@@ -81,11 +81,10 @@ fun NexhuntApp(vm: NexhuntViewModel) {
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(if (inDetail) detailAp!!.ssid else titleFor(tab))
-                        Text(state.statusLine, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Wordmark(
+                        title = if (inDetail) detailAp!!.ssid else titleFor(tab),
+                        status = state.statusLine,
+                    )
                 },
                 navigationIcon = {
                     if (inDetail) IconButton(onClick = { detailBssid = null }) {

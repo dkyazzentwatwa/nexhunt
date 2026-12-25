@@ -1348,6 +1348,52 @@ class TestPassiveCapture(unittest.TestCase):
         self.assertEqual(shakes[0]["ssid"], "thanos")
         self.assertTrue(shakes[0]["path"].startswith(self.hs))
 
+    def test_on_event_stream_stays_valid_json_when_backend_prints_too(self):
+        # Regression: passive_capture's human progress line (print(..., end="",
+        # flush=True), meant for the interactive menu) and _json_emit's own
+        # print() share one stdout. on_event=events.append (used above) never
+        # touches stdout, so it can't catch this. Route on_event through the
+        # real _json_emit here so a no-newline print from one poll gets
+        # concatenated onto the *next* poll's JSON line exactly as it would for
+        # the Android bridge, which reads line-by-line and silently drops any
+        # line not starting with "{" (BackendEventParser.parse). That's what
+        # froze the app's elapsed counter after the first tick on channel 3.
+        n = {"sleeps": 0}
+
+        def fake_sleep(_s):
+            n["sleeps"] += 1
+            if n["sleeps"] >= 4:                              # stop after 3 polls
+                raise KeyboardInterrupt
+
+        def fake_tshark(pcap, flt, fields):
+            return []                                         # idle channel
+
+        def fake_convert(raw, out):
+            with open(out, "wb") as f:
+                f.write(b"\x00" * 200)
+            return out
+
+        buf = io.StringIO()
+        with mock.patch.object(nexhunt, "HANDSHAKE_DIR", self.hs), \
+             mock.patch.object(nexhunt, "ensure_monitor"), \
+             mock.patch.object(nexhunt.subprocess, "Popen", _FakePopen), \
+             mock.patch.object(nexhunt, "_pcap_ready", return_value=True), \
+             mock.patch.object(nexhunt, "convert", side_effect=fake_convert), \
+             mock.patch.object(nexhunt, "_tshark", side_effect=fake_tshark), \
+             mock.patch.object(nexhunt, "log_event"), \
+             mock.patch.object(nexhunt.time, "sleep", side_effect=fake_sleep), \
+             redirect_stdout(buf):
+            nexhunt.passive_capture(3, poll=0, on_event=nexhunt._json_emit)
+
+        lines = [ln for ln in buf.getvalue().split("\n") if ln.strip()]
+        ticks = []
+        for line in lines:
+            parsed = json.loads(line)                         # must not raise
+            if parsed["event"] == "passive_tick":
+                ticks.append(parsed["elapsed"])
+        self.assertEqual(len(ticks), 3)                        # one per poll
+        self.assertEqual(ticks, sorted(ticks))                 # strictly advancing
+
 
 class TestEnsureKaliPath(unittest.TestCase):
     def test_prepends_missing_kali_dirs(self):

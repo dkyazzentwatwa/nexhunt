@@ -54,6 +54,6 @@ phone — don't claim radio behaviour passes from unit tests alone.
 ## More
 
 `skills/` holds the suite's shared skills (`nexus5-security-app`, `nexus5-nethunter`) — prefer
-invoking them over re-deriving the patterns. `docs/`, `docs/dev/`, and `specs/` carry the design
+invoking them over re-deriving the patterns. `docs/` and `specs/` carry the design
 notes, device-quirk reference, and specs for the sibling apps. `android/CLAUDE_HANDOFF.md` has the
 full event contract.

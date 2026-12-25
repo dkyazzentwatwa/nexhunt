@@ -12,7 +12,7 @@ In **NetHunter Terminal → Kali**, as root:
 
 ```bash
 curl -fsSL -o /usr/local/bin/nexhunt \
-  https://raw.githubusercontent.com/USER/nexhunt/main/nexhunt.py
+  https://raw.githubusercontent.com/dkyazzentwatwa/nexhunt/main/nexhunt.py
 chmod 755 /usr/local/bin/nexhunt
 ```
 

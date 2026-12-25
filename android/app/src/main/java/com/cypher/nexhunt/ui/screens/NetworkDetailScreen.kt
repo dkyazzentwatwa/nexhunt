@@ -38,7 +38,7 @@ import com.cypher.nexhunt.ui.components.SectionCard
 import com.cypher.nexhunt.ui.components.SectionHeader
 import com.cypher.nexhunt.ui.components.SignalMeter
 import com.cypher.nexhunt.ui.components.VerticalSpace
-import com.cypher.nexhunt.ui.theme.Cyan
+import com.cypher.nexhunt.ui.theme.OrangeGlow
 import com.cypher.nexhunt.ui.theme.Danger
 import com.cypher.nexhunt.ui.theme.TextMuted
 
@@ -89,7 +89,7 @@ fun NetworkDetailScreen(
         // Passive is the promoted, always-available path.
         SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Sensors, null, tint = Cyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Sensors, null, tint = OrangeGlow, modifier = Modifier.size(18.dp))
                 Text("Capture passively", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             Text(
@@ -98,7 +98,7 @@ fun NetworkDetailScreen(
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
             )
             Button(onClick = { onGoToPassive(ap.channel) }, modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = MaterialTheme.colorScheme.onSecondary)) {
+                colors = ButtonDefaults.buttonColors(containerColor = OrangeGlow, contentColor = MaterialTheme.colorScheme.onSecondary)) {
                 Text("Park channel ${ap.channel} in Passive")
             }
         }

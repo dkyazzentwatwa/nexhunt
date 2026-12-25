@@ -42,6 +42,7 @@ import com.cypher.nexhunt.ui.components.Tone
 import com.cypher.nexhunt.ui.components.VerticalSpace
 import com.cypher.nexhunt.ui.state.UiState
 import com.cypher.nexhunt.ui.theme.Ok
+import com.cypher.nexhunt.ui.theme.OrangeGlow
 import com.cypher.nexhunt.ui.theme.TextMuted
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -80,7 +81,10 @@ fun DashboardScreen(
                 )
             }
             VerticalSpace(6.dp)
-            Text(state.statusLine, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+            Row(verticalAlignment = Alignment.Top) {
+                MonoText("nexhunt:~#", color = OrangeGlow)
+                MonoText(" ${state.statusLine}", color = TextMuted, modifier = Modifier.weight(1f))
+            }
 
             if (state.checks.isNotEmpty()) {
                 VerticalSpace(10.dp)

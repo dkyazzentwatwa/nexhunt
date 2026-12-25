@@ -20,7 +20,7 @@ The code is organized into clear sections: radio control (`nexutil`), capture, i
 You do **not** need a phone to work on the pure logic.
 
 ```bash
-git clone https://github.com/USER/nexhunt
+git clone https://github.com/dkyazzentwatwa/nexhunt
 cd nexhunt
 python3 -m unittest test_nexhunt -v      # runs off-device, no hardware needed
 ```
@@ -36,6 +36,26 @@ ANDROID_SERIAL=<your-serial> ./deploy.sh    # pushes to the chroot + a /sdcard b
 ```
 
 Then run `python3 /usr/local/bin/nexhunt --selftest` on the phone. Remember: monitor mode disconnects Wi-Fi, and restore is slow from the chroot — toggle Wi-Fi in Quick Settings when you're done.
+
+### Building the Android app
+
+The app lives in `android/`. Build, test, and lint it with:
+
+```bash
+cd android && ./gradlew test assembleDebug lintDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+**Use a JDK 17–21 (21 LTS recommended).** This project pins Gradle 8.11.1 / AGP
+8.7.3, which don't yet support JDK 25 — and recent Android Studio ships a JDK 25
+JBR, so a CLI build picks it up and fails with a cryptic `IllegalArgumentException`
+while compiling the build scripts. Point Gradle at a supported JDK, e.g.:
+
+```bash
+JAVA_HOME="$(/usr/libexec/java_home -v 21)" ./gradlew assembleDebug
+```
+
+(or set the Gradle JDK to 21 under Android Studio → Settings → Build Tools → Gradle).
 
 ## Style
 

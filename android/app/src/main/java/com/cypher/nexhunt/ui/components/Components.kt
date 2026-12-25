@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,8 +34,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.cypher.nexhunt.ui.theme.Amber
-import com.cypher.nexhunt.ui.theme.Cyan
+import androidx.compose.ui.unit.sp
+import com.cypher.nexhunt.ui.theme.Orange
+import com.cypher.nexhunt.ui.theme.OrangeGlow
 import com.cypher.nexhunt.ui.theme.Danger
 import com.cypher.nexhunt.ui.theme.DataStyle
 import com.cypher.nexhunt.ui.theme.Ok
@@ -47,7 +50,27 @@ fun MonoText(text: String, modifier: Modifier = Modifier, color: Color = Materia
     Text(text = text, modifier = modifier, style = DataStyle, color = color)
 }
 
-/** A titled surface card used to group content on every screen. */
+/**
+ * Terminal-style title lockup for the top app bar: an orange `>` prompt, the
+ * current screen in monospace, and the live status line as command output.
+ */
+@Composable
+fun Wordmark(title: String, status: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("\u203A", style = DataStyle.copy(fontSize = 17.sp), color = Orange,
+                fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 6.dp))
+            Text(title, style = DataStyle.copy(fontSize = 16.sp), fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (status.isNotBlank()) {
+            Text(status, style = DataStyle.copy(fontSize = 11.sp), color = TextMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A surface card with a left accent spine — the app's instrument-panel motif. */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -56,10 +79,13 @@ fun SectionCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Outline),
-        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Outline.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(10.dp),
     ) {
-        Column(Modifier.padding(16.dp), content = content)
+        Row(Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(2.dp).fillMaxHeight().background(Orange))
+            Column(Modifier.padding(16.dp), content = content)
+        }
     }
 }
 
@@ -70,7 +96,7 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        Text(title.uppercase(), style = DataStyle.copy(fontSize = 11.sp, letterSpacing = 1.sp), color = OrangeGlow)
         trailing?.invoke()
     }
 }
@@ -99,7 +125,7 @@ private fun Tone.color(): Color = when (this) {
     Tone.OK -> Ok
     Tone.WARN -> Warn
     Tone.ERROR -> Danger
-    Tone.LIVE -> Cyan
+    Tone.LIVE -> OrangeGlow
     Tone.NEUTRAL -> TextMuted
 }
 
@@ -109,7 +135,7 @@ fun EncryptionBadge(encryption: String, modifier: Modifier = Modifier) {
     val enc = encryption.uppercase()
     val color = when {
         enc.contains("WPA3") -> Ok
-        enc.contains("WPA2") -> Amber
+        enc.contains("WPA2") -> Orange
         enc.contains("WPA") -> Warn
         enc.contains("WEP") -> Danger
         enc.contains("OPEN") || enc.isBlank() -> Danger
@@ -136,7 +162,7 @@ fun SignalMeter(signal: Int, modifier: Modifier = Modifier) {
     }
     val color = when {
         signal >= -62 -> Ok
-        signal >= -74 -> Amber
+        signal >= -74 -> Orange
         else -> Danger
     }
     Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -189,18 +215,18 @@ fun ErrorBanner(message: String, onDismiss: () -> Unit, modifier: Modifier = Mod
     }
 }
 
-/** Amber authorized-use banner shown on the dashboard and detail screens. */
+/** Orange authorized-use banner shown on the dashboard and detail screens. */
 @Composable
 fun AuthorizedUseBanner(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, Amber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            .background(Amber.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .border(1.dp, Orange.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .background(Orange.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(Icons.Filled.Shield, null, tint = Amber, modifier = Modifier.size(18.dp))
+        Icon(Icons.Filled.Shield, null, tint = Orange, modifier = Modifier.size(18.dp))
         Text(
             "For networks you own or are explicitly authorized to test. Monitor mode interrupts Wi‑Fi while active.",
             style = MaterialTheme.typography.bodySmall,
@@ -220,10 +246,10 @@ fun ConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.Warning, null, tint = Amber) },
+        icon = { Icon(Icons.Filled.Warning, null, tint = Orange) },
         title = { Text(title) },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(confirmLabel, color = Amber) } },
+        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(confirmLabel, color = Orange) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
